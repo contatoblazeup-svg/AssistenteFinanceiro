@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+*.sqlite*
+*.db
+__pycache__/
+.venv/
+.vercel/
+backups/
+chaves.env
+access.env

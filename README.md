@@ -1,5 +1,5 @@
-# Assistente Financeiro
+# Assistente Financeiro — V5
 
-Painel financeiro pessoal. Consulte `LEIA-ME.md` para configuração e implantação.
+Painel financeiro pessoal com seção Patrimônio.
 
-Nenhuma credencial ou dado bancário real deve ser armazenado no Git.
+O repositório contém o código, testes e dados fictícios de demonstração. Não contém credenciais nem dados bancários reais.
