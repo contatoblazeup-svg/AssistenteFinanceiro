@@ -222,6 +222,10 @@ def mutate(c,path,body):
         payload['crypto']=crypto_watch.validate_settings(body)
         save_state(c,row,payload)
         return {'ok':True,'crypto':payload['crypto']}
+    if path=='/api/crypto/history':
+        if set(body)!={'ids','days'}: raise ValueError()
+        settings=row['payload'].get('crypto',crypto_watch.DEFAULT)
+        return {'ok':True,'history':crypto_watch.history(settings,body['ids'],body['days'])}
     if path=='/api/crypto':
         if body and (set(body)!={'quotesOnly'} or not isinstance(body['quotesOnly'],bool)): raise ValueError()
         settings=crypto_watch.validate_settings(row['payload'].get('crypto',crypto_watch.DEFAULT))
@@ -365,7 +369,7 @@ def application(env,start):
                 n=secrets.token_urlsafe(24);return respond(200,login_html(n),'text/html; charset=utf-8',n)
             raise
         if method=='GET':
-            if path=='/api/health': return respond(200,{'ok':True,'mode':'cloud-private','version':'8'})
+            if path=='/api/health': return respond(200,{'ok':True,'mode':'cloud-private','version':'9'})
             if path=='/api/insights':
                 q=parse_qs(env.get('QUERY_STRING',''),keep_blank_values=True,max_num_fields=2)
                 if set(q)-{'period','month'} or any(len(v)!=1 for v in q.values()): raise ValueError()
@@ -378,7 +382,7 @@ def application(env,start):
                 if path in ('/','/index.html'):
                     n=secrets.token_urlsafe(24);return respond(200,panel_html(payload,n),'text/html; charset=utf-8',n)
                 return respond(200,payload,extra=[('Content-Disposition','attachment; filename="assistente-financeiro.json"')] if path=='/api/export' else ())
-        if method=='POST' and path in ('/api/categories','/api/rules','/api/settings','/api/import','/api/sync','/api/wealth','/api/crypto','/api/crypto/settings','/api/auto-sync','/api/category-override','/api/alerts/read','/api/entry-override'):
+        if method=='POST' and path in ('/api/categories','/api/rules','/api/settings','/api/import','/api/sync','/api/wealth','/api/crypto','/api/crypto/settings','/api/crypto/history','/api/auto-sync','/api/category-override','/api/alerts/read','/api/entry-override'):
             return respond(200,mutate(c,path,read_body(env)))
         raise Problem(404,'Rota não encontrada.')
     except Problem as e: return respond(e.status,{'error':e.message})

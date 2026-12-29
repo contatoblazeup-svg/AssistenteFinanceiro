@@ -3,6 +3,7 @@
 Fontes oficiais:
 https://docs.coingecko.com/reference/endpoint-overview
 https://docs.coingecko.com/demo/reference/authentication
+https://docs.coingecko.com/docs/querying-coin-data
 https://www.coingecko.com/en/api/wallet
 https://aave.com/docs/aave-v3/markets/positions
 https://aave.com/docs/aave-v3/markets/data
@@ -42,7 +43,11 @@ EVM = re.compile(r'0x[0-9a-fA-F]{40}\Z')
 COIN = re.compile(r'[a-z0-9][a-z0-9-]{0,79}\Z')
 BASE58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
 MAX_WALLETS = 3
-MAX_HOLDINGS = 50
+MAX_HOLDINGS = 120
+MAX_HISTORY_IDS = 5
+HISTORY_DAYS = (1, 7, 30, 90, 365)
+MAX_HISTORY_POINTS = 480
+HISTORY_TTL = 900
 MAX_MARKETS = 50
 MAX_ROWS = 300
 MAX_RESPONSE = 2_000_000
@@ -127,14 +132,20 @@ def validate_settings(settings):
         raise ValueError('Limites de carteira excedidos.')
     holdings, wallets, ids, addresses = [], [], set(), set()
     for h in raw_h:
-        if not isinstance(h, dict) or set(h) != {'id', 'quantity'}:
+        if not isinstance(h, dict) or not {'id', 'quantity'} <= set(h) <= {'id', 'quantity', 'costUsd'}:
             raise ValueError('Posição manual inválida.')
         coin = h['id']
         q = _number(h['quantity'], nonnegative=True)
         if not isinstance(coin, str) or not COIN.fullmatch(coin) or coin in ids or q is None or q <= 0:
             raise ValueError('ID duplicado ou quantidade de cripto inválida.')
         ids.add(coin)
-        holdings.append({'id': coin, 'quantity': q})
+        holding = {'id': coin, 'quantity': q}
+        if h.get('costUsd') is not None:
+            cost = _number(h['costUsd'], nonnegative=True)
+            if cost is None:
+                raise ValueError('Custo de aquisição em USD inválido.')
+            holding['costUsd'] = cost
+        holdings.append(holding)
     for w in raw_w:
         if not isinstance(w, dict) or not {'address','label','networks','aave'} <= set(w) <= {'address','label','networks','aave','healthThreshold'}:
             raise ValueError('Carteira inválida.')
@@ -207,18 +218,94 @@ def _quotes(ids, config, request):
     if config is None:
         return {'state':'unconfigured','note':'Defina COINGECKO_API_KEY e COINGECKO_API_PLAN na Vercel.', 'rows':rows}
     base, headers, _ = config
+    # A maioria das carteiras cabe em uma chamada. IDs muito longos não devem
+    # exceder o tamanho prudente de URL de proxies do provedor.
+    def query(chunk):
+        return base+'/simple/price?'+urlencode({'ids':','.join(chunk),'vs_currencies':'brl,usd',
+                       'include_24hr_change':'true','include_last_updated_at':'true'})
+    chunks, current = [], []
+    for cid in ids:
+        if current and len(query(current+[cid])) > 6000:
+            chunks.append(current)
+            current=[]
+        current.append(cid)
+    if current: chunks.append(current)
+    index={r['id']:r for r in rows}
+    notes=[]
+    for chunk in chunks:
+        try:
+            raw = request(query(chunk), headers)
+            for cid in chunk:
+                v = _dict(raw.get(cid))
+                index[cid].update(brl=_number(v.get('brl'),nonnegative=True),usd=_number(v.get('usd'),nonnegative=True),
+                         change24h=_number(v.get('usd_24h_change')),updatedAt=_number(v.get('last_updated_at'),nonnegative=True))
+        except Unavailable as e:
+            notes.append(str(e))
+    known = sum(r['usd'] is not None for r in rows)
+    return {'state':'ok' if known == len(rows) else 'partial' if known else 'unavailable',
+            'note':'Preços e variação de 24 h em USD.'+(' '+notes[0] if notes else ''), 'rows':rows}
+
+
+def _history_coin(cid, days, config, request):
+    """Only validated coin IDs, never a user-supplied provider URL or credential."""
+    row={'id':cid,'state':'unavailable','points':[]}
+    if config is None:
+        return row
+    base, headers, _ = config
     try:
-        raw = request(base+'/simple/price?'+urlencode({'ids':','.join(ids),'vs_currencies':'brl,usd',
-                      'include_24hr_change':'true','include_last_updated_at':'true'}), headers)
-        for r in rows:
-            v = _dict(raw.get(r['id']))
-            r.update(brl=_number(v.get('brl'),nonnegative=True),usd=_number(v.get('usd'),nonnegative=True),
-                     change24h=_number(v.get('usd_24h_change')),updatedAt=_number(v.get('last_updated_at'),nonnegative=True))
-        known = sum(r['usd'] is not None for r in rows)
-        return {'state': 'ok' if known == len(rows) else 'partial' if known else 'unavailable',
-                'note': 'Preços e variação de 24 h em USD.', 'rows':rows}
-    except Unavailable as e:
-        return {'state':'unavailable','note':str(e),'rows':rows}
+        data=request(base+'/coins/'+quote(cid,safe='')+'/market_chart?'+urlencode({'vs_currency':'usd','days':days}),headers)
+    except Unavailable:
+        return row
+    raw=data.get('prices')
+    if not isinstance(raw,list) or len(raw)>5000:
+        return row
+    by_time={}
+    now_ms=int(time.time()*1000)
+    # The most recent provider point can lag; a small grace window prevents
+    # accidentally accepting an erroneous timestamp or a seconds-based one.
+    earliest=now_ms-(days+2)*86400000
+    for p in raw:
+        if not isinstance(p,list) or len(p)!=2: continue
+        ts=_number(p[0],nonnegative=True)
+        v=_number(p[1],nonnegative=True)
+        if ts is None or v is None or ts!=int(ts) or not earliest<=ts<=now_ms+300000:
+            continue
+        by_time[int(ts)]=v
+    points=sorted(by_time.items())
+    if len(points)<2:
+        return row
+    # Evenly sample long series, retaining exact source points and endpoints.
+    if len(points)>MAX_HISTORY_POINTS:
+        points=[points[(i*(len(points)-1))//(MAX_HISTORY_POINTS-1)] for i in range(MAX_HISTORY_POINTS)]
+    row.update(state='ok',points=[list(p) for p in points])
+    return row
+
+
+def history(settings, ids, days, *, request=None, config=None):
+    """Public USD prices only, authenticated by the calling server route."""
+    settings=validate_settings(settings)
+    allowed=set(WATCHLIST)|{h['id'] for h in settings['holdings']}
+    if (type(days) is not int or days not in HISTORY_DAYS or not isinstance(ids,list)
+            or not 1<=len(ids)<=MAX_HISTORY_IDS
+            or any(not isinstance(cid,str) or cid not in allowed for cid in ids)
+            or len(set(ids))!=len(ids)):
+        raise ValueError('Selecione entre 1 e 5 ativos válidos e um período suportado.')
+    use_cache=request is None and config is None
+    request=request or _request
+    config=_cg_config() if config is None else config
+    stamp=datetime.now(timezone.utc).isoformat(timespec='seconds')
+    if config is None:
+        return {'days':days,'state':'unconfigured','rows':[{'id':cid,'state':'unavailable','points':[]} for cid in ids],
+                'note':'Configure a chave CoinGecko na Vercel para consultar o histórico.','updatedAt':stamp}
+    def fetch(cid):
+        return _cached(('history',cid,days,config[2]),HISTORY_TTL,lambda:_history_coin(cid,days,config,request),use_cache)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        rows=list(pool.map(fetch,ids))
+    valid=sum(r['state']=='ok' for r in rows)
+    state='ok' if valid==len(rows) else 'partial' if valid else 'unavailable'
+    return {'days':days,'state':state,'rows':rows,
+            'note':'Histórico de preços públicos em USD do CoinGecko. Não contém transações, saldos históricos ou lucro realizado.' if valid else 'Histórico indisponível. Confira o plano e a chave CoinGecko ou tente mais tarde.',
+            'updatedAt':stamp}
 
 
 def _wallet(w, config, request):
