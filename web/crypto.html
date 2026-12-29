@@ -8,14 +8,14 @@
   <nav class="cw-tabs" aria-label="Seções de cripto"><button type="button" class="cw-tab on" data-cw-tab="market" aria-pressed="true">Mercado & carteira</button><button type="button" class="cw-tab" data-cw-tab="analytics" aria-pressed="false">Analytics</button><button type="button" class="cw-tab" data-cw-tab="wallet" aria-pressed="false">Wallet & DeFi</button><button type="button" class="cw-tab" data-cw-tab="alerts" aria-pressed="false">Alertas <span id="cw-alert-count" hidden></span></button></nav>
   <section id="cw-alert-banner" hidden class="cw-alert-banner" role="status"></section>
   <section class="cw-grid" id="cw-summary" aria-label="Resumo cripto"></section>
+  <div class="cw-fold-tools" role="group" aria-label="Visibilidade das seções de cripto"><button class="cw-button" type="button" data-cw-fold-action="expand">Expandir seções</button><button class="cw-button" type="button" data-cw-fold-action="collapse">Recolher seções</button></div>
   <div class="cw-view" data-cw-view="market">
-  <section class="card cw-panel">
-   <div class="cw-subhead"><div><h2>Radar de mercado</h2><p>USD · variação nas últimas 24h · consulta periódica</p></div><a class="cw-source" target="_blank" rel="noopener noreferrer" href="https://www.coingecko.com/">Dados CoinGecko</a></div>
+  <details class="card cw-panel cw-fold" data-cw-fold="radar"><summary class="cw-fold-head"><span class="cw-fold-label"><strong>Radar de mercado</strong><span class="cw-note">USD · variação nas últimas 24h · consulta periódica</span></span><span class="cw-fold-chevron" aria-hidden="true"></span></summary><div class="cw-fold-body">
+   <div class="cw-fold-source"><a class="cw-source" target="_blank" rel="noopener noreferrer" href="https://www.coingecko.com/">Dados CoinGecko</a></div>
    <div id="cw-prices" class="cw-quotes"></div>
-  </section>
+  </div></details>
   <div class="cw-duo">
-   <section class="card cw-panel">
-    <div class="cw-subhead"><div><h2>Minha carteira</h2><p>Posições manuais da sua carteira e participação por ativo.</p></div></div>
+   <details class="card cw-panel cw-fold" data-cw-fold="holdings"><summary class="cw-fold-head"><span class="cw-fold-label"><strong>Minha carteira</strong><span class="cw-note">Posições manuais da carteira</span></span><span class="cw-fold-chevron" aria-hidden="true"></span></summary><div class="cw-fold-body">
     <div id="cw-holdings"></div>
     <details class="cw-settings"><summary>Adicionar ou importar posições</summary>
       <p class="cw-note">O CoinGecko não disponibiliza API para extrair a carteira pessoal da conta. Informe as quantidades que deseja acompanhar, sem vincular login ou tornar sua carteira pública.</p>
@@ -29,28 +29,26 @@
       <button class="cw-button" type="button" id="cw-csv-save">Mesclar posições</button>
       <p class="cw-note">Cada ID substitui a posição anterior. O custo total opcional é o custo de aquisição das unidades que ainda possui, em USD; sem ele, o lucro fica indisponível.</p>
     </details>
-   </section>
-   <section class="card cw-panel">
-    <div class="cw-subhead"><div><h2>Alocação da carteira</h2><p>Ativos manuais com preço conhecido.</p></div></div>
+   </div></details>
+   <details class="card cw-panel cw-fold" data-cw-fold="allocation"><summary class="cw-fold-head"><span class="cw-fold-label"><strong>Alocação da carteira</strong><span class="cw-note">Ativos manuais com preço conhecido.</span></span><span class="cw-fold-chevron" aria-hidden="true"></span></summary><div class="cw-fold-body">
     <div id="cw-allocation"></div>
-   </section>
+   </div></details>
   </div>
   </div>
   <div class="cw-view ca-view" data-cw-view="analytics" hidden>
-   <div class="ca-heading"><div><h2>Analytics</h2><p class="cw-note">Desempenho e composição da sua carteira em USD.</p></div><div id="ca-period" class="cw-tabs" role="group" aria-label="Período dos gráficos"><button type="button" data-ca-days="1" class="cw-tab" aria-pressed="false">24h</button><button type="button" data-ca-days="7" class="cw-tab" aria-pressed="false">7d</button><button type="button" data-ca-days="30" class="cw-tab on" aria-pressed="true">1M</button><button type="button" data-ca-days="90" class="cw-tab" aria-pressed="false">3M</button><button type="button" data-ca-days="365" class="cw-tab" aria-pressed="false">1A</button></div></div>
+   <div class="ca-heading"><div><h2>Analytics</h2><p class="cw-note">Desempenho e composição da sua carteira em USD.</p></div></div>
    <div id="ca-metrics" class="ca-metrics"></div>
-   <div class="ca-history-tools"><label for="ca-coins">Ativos comparados (até 5)</label><div id="ca-coins"></div><button type="button" class="cw-button" id="ca-refresh">Consultar histórico</button><p id="ca-status" role="status" class="cw-note"></p></div>
+   <details class="card ca-panel cw-fold" data-cw-fold="history" data-cw-history><summary class="cw-fold-head"><span class="cw-fold-label"><strong>Configurar histórico</strong><span class="cw-note">Selecione o período e até cinco ativos.</span></span><span class="cw-fold-chevron" aria-hidden="true"></span></summary><div class="cw-fold-body"><div class="ca-history-tools"><div class="ca-period-row"><div id="ca-period" class="cw-tabs" role="group" aria-label="Período dos gráficos"><button type="button" data-ca-days="1" class="cw-tab" aria-pressed="false">24h</button><button type="button" data-ca-days="7" class="cw-tab" aria-pressed="false">7d</button><button type="button" data-ca-days="30" class="cw-tab on" aria-pressed="true">1M</button><button type="button" data-ca-days="90" class="cw-tab" aria-pressed="false">3M</button><button type="button" data-ca-days="365" class="cw-tab" aria-pressed="false">1A</button></div></div><label>Ativos comparados (até 5)</label><div id="ca-coins"></div><button type="button" class="cw-button" id="ca-refresh">Consultar histórico</button><p id="ca-status" role="status" class="cw-note"></p></div></div></details>
    <div class="ca-grid">
-    <section class="card ca-panel"><h3>Evolução da carteira</h3><p class="cw-note">Simulação histórica das quantidades atuais dos ativos selecionados; não representa compras e vendas anteriores.</p><div id="ca-evolution" class="ca-chart"></div></section>
-    <section class="card ca-panel"><h3>Lucro & prejuízo</h3><p class="cw-note">Variação hipotética das posições selecionadas versus o custo atual informado.</p><div id="ca-profit" class="ca-chart"></div></section>
-    <section class="card ca-panel"><h3>Alocação por ativo</h3><div id="ca-allocation" class="ca-alloc"></div></section>
-    <section class="card ca-panel"><h3>Alocação por categoria</h3><p class="cw-note">Classificação local, sem duplicação entre categorias.</p><div id="ca-category" class="ca-alloc"></div></section>
-    <section class="card ca-panel ca-wide"><h3>Desempenho das criptomoedas</h3><p class="cw-note">Variação de preço desde o primeiro ponto disponível de cada ativo, sem aportes.</p><div id="ca-comparison" class="ca-chart"></div></section>
+    <details class="card ca-panel cw-fold" data-cw-fold="evolution" data-cw-history><summary class="cw-fold-head"><span class="cw-fold-label"><strong>Evolução da carteira</strong><span class="cw-note">Simulação por unidades atuais</span></span><span class="cw-fold-chevron" aria-hidden="true"></span></summary><div class="cw-fold-body"><p class="cw-note">Simulação histórica das quantidades atuais dos ativos selecionados; não representa compras e vendas anteriores.</p><div id="ca-evolution" class="ca-chart"></div></div></details>
+    <details class="card ca-panel cw-fold" data-cw-fold="profit" data-cw-history><summary class="cw-fold-head"><span class="cw-fold-label"><strong>Lucro & prejuízo</strong><span class="cw-note">Versus o custo de aquisição informado</span></span><span class="cw-fold-chevron" aria-hidden="true"></span></summary><div class="cw-fold-body"><p class="cw-note">Variação hipotética das posições selecionadas versus o custo atual informado.</p><div id="ca-profit" class="ca-chart"></div></div></details>
+    <details class="card ca-panel cw-fold" data-cw-fold="asset-allocation"><summary class="cw-fold-head"><span class="cw-fold-label"><strong>Alocação por ativo</strong></span><span class="cw-fold-chevron" aria-hidden="true"></span></summary><div class="cw-fold-body"><div id="ca-allocation" class="ca-alloc"></div></div></details>
+    <details class="card ca-panel cw-fold" data-cw-fold="category"><summary class="cw-fold-head"><span class="cw-fold-label"><strong>Alocação por categoria</strong><span class="cw-note">Classificação local</span></span><span class="cw-fold-chevron" aria-hidden="true"></span></summary><div class="cw-fold-body"><p class="cw-note">Classificação local, sem duplicação entre categorias.</p><div id="ca-category" class="ca-alloc"></div></div></details>
+    <details class="card ca-panel ca-wide cw-fold" data-cw-fold="comparison" data-cw-history><summary class="cw-fold-head"><span class="cw-fold-label"><strong>Desempenho das criptomoedas</strong><span class="cw-note">Variação de preço no período</span></span><span class="cw-fold-chevron" aria-hidden="true"></span></summary><div class="cw-fold-body"><p class="cw-note">Variação de preço desde o primeiro ponto disponível de cada ativo, sem aportes.</p><div id="ca-comparison" class="ca-chart"></div></div></details>
    </div>
   </div>
   <div class="cw-view" data-cw-view="wallet" hidden>
-  <section class="card cw-panel">
-   <div class="cw-subhead"><div><h2>Wallet watcher</h2><p>Saldos on-chain por endereço público e rede selecionada.</p></div><span class="cw-source">Somente leitura</span></div>
+  <details class="card cw-panel cw-fold" data-cw-fold="wallet"><summary class="cw-fold-head"><span class="cw-fold-label"><strong>Wallet watcher</strong><span class="cw-note">Saldos on-chain · somente leitura</span></span><span class="cw-fold-chevron" aria-hidden="true"></span></summary><div class="cw-fold-body">
    <div class="cw-options"><div><strong>Monitorar automaticamente</strong><p class="cw-note">Consulta das carteiras e da Aave a cada 5 min, com esta aba aberta. Os endereços públicos são enviados aos provedores.</p></div><label class="cw-switch"><input type="checkbox" id="cw-auto-watch" aria-label="Monitorar carteiras automaticamente"><span></span></label></div>
    <div id="cw-wallets"></div>
    <details class="cw-settings"><summary>Adicionar carteira pública</summary>
@@ -63,20 +61,20 @@
       <button class="cw-button" type="submit">Salvar carteira</button>
     </form>
    </details>
-  </section>
-  <section class="card cw-panel">
-   <div class="cw-subhead"><div><h2>Aave V3 · DeFi</h2><p>Ofertas, empréstimos, taxas anuais e fator de saúde por mercado.</p></div><span class="cw-source">Monitoramento</span></div>
+  </div></details>
+  <details class="card cw-panel cw-fold" data-cw-fold="defi"><summary class="cw-fold-head"><span class="cw-fold-label"><strong>Aave V3 · DeFi</strong><span class="cw-note">Ofertas, empréstimos, taxas anuais e fator de saúde.</span></span><span class="cw-fold-chevron" aria-hidden="true"></span></summary><div class="cw-fold-body">
    <div id="cw-defi"></div>
-  </section>
+  </div></details>
   </div>
   <div class="cw-view" data-cw-view="alerts" hidden>
-   <section class="card cw-panel">
-    <div class="cw-subhead"><div><h2>Saúde das carteiras</h2><p>Alertas configuráveis por carteira Aave V3.</p></div></div>
+   <details class="card cw-panel cw-fold" data-cw-fold="health"><summary class="cw-fold-head"><span class="cw-fold-label"><strong>Saúde das carteiras</strong><span class="cw-note">Alertas configuráveis por carteira Aave V3.</span></span><span class="cw-fold-chevron" aria-hidden="true"></span></summary><div class="cw-fold-body">
     <div id="cw-health-rules"></div>
     <div class="cw-options"><div><strong>Notificações do navegador</strong><p class="cw-note">Se permitido, avisa ao detectar um novo limite atingido enquanto a aba Cripto está visível.</p></div><button class="cw-button" type="button" id="cw-notify">Permitir</button></div>
-    <h3 class="cw-smallhead">Alertas detectados</h3><div aria-live="polite" id="cw-alerts"></div>
+   </div></details>
+   <details class="card cw-panel cw-fold" data-cw-fold="alerts"><summary class="cw-fold-head"><span class="cw-fold-label"><strong>Alertas detectados</strong><span class="cw-note">Fatores de saúde recebidos da Aave V3.</span></span><span class="cw-fold-chevron" aria-hidden="true"></span></summary><div class="cw-fold-body">
+    <div aria-live="polite" id="cw-alerts"></div>
     <p class="cw-note">Não há monitoramento em segundo plano com o painel fechado. Não use estes avisos como única proteção contra liquidação.</p>
-   </section>
+   </div></details>
   </div>
   <p class="cw-note cw-disclaimer">Carteira manual, saldos on-chain e DeFi não são somados para evitar dupla contagem. Cotações automáticas ocorrem a cada 2 min com limite de uso local, não são tick a tick. Cotações e APYs variam, não representam retorno futuro. Fator de saúde abaixo de 1 indica possibilidade de liquidação na Aave; nenhum índice é garantia de segurança. Nenhuma operação é executada neste painel.</p>
  </div>
@@ -126,4 +124,11 @@ body.ocultar .cw-value{filter:blur(7px);user-select:none}
 
 .ca-view{gap:15px}.ca-heading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}.ca-heading h2{font-size:22px;letter-spacing:-.04em}.ca-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}.ca-metric{padding:16px!important;display:grid;gap:7px;align-content:start;background:linear-gradient(130deg,#1d2440,#151b2d)!important;border:1px solid #384263!important;min-width:0}.ca-metric strong{font-size:clamp(18px,2.2vw,27px);letter-spacing:-.035em;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}.ca-metric small{color:var(--cw-muted);font-size:11px;line-height:1.4}.ca-history-tools{display:flex;align-items:center;flex-wrap:wrap;gap:9px;background:#101726;padding:12px;border:1px solid var(--cw-line);border-radius:13px}.ca-history-tools label{font-size:12px;color:var(--cw-muted);font-weight:600}.ca-history-tools #ca-coins{display:flex;flex:1;flex-wrap:wrap;gap:6px;min-width:0}.ca-history-tools #ca-status{flex-basis:100%}.ca-coin{display:inline-flex;align-items:center;gap:5px;padding:5px 8px;border:1px solid #394568;border-radius:8px;color:var(--cw-text);font-size:11px;cursor:pointer}.ca-coin input{accent-color:#a399ff}.ca-select{background:#141b2e;color:var(--cw-text);border:1px solid #394568;border-radius:8px;padding:6px 9px;font:inherit;font-size:12px;max-width:230px;min-width:0}.ca-select:disabled{opacity:.5}.ca-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.ca-panel{padding:18px!important;min-width:0;background:linear-gradient(145deg,#1a2238,#141a2c)!important;border:1px solid #303b59!important;border-radius:15px!important}.ca-panel h3{font-size:15px;margin:0 0 8px;color:var(--cw-text)}.ca-wide{grid-column:1/-1}.ca-chart{min-height:220px;margin-top:12px;min-width:0;display:grid;align-content:start;gap:9px}.ca-chart canvas{display:block;width:100%;height:200px;min-width:0}.ca-wide canvas{height:285px}.ca-legend{display:flex;flex-wrap:wrap;gap:8px 15px;font-size:11px;color:var(--cw-muted)}.ca-legend span{display:inline-flex;align-items:center;gap:6px}.ca-legend i,.ca-key{width:9px;height:9px;border-radius:50%;display:inline-block;flex:none}.ca-chart .cw-empty{align-self:center;min-height:160px;display:grid;place-content:center}.ca-alloc{display:grid;gap:10px;align-items:center;margin-top:10px}.ca-ring{width:148px;aspect-ratio:1;margin:0 auto;display:grid;place-items:center;border-radius:50%}.ca-ring-inner{background:#171f32;border-radius:50%;width:73%;aspect-ratio:1;display:grid;place-content:center;text-align:center;gap:4px}.ca-ring-inner b{font-size:15px;overflow-wrap:anywhere}.ca-list{display:grid;gap:9px}.ca-list-row{display:grid;grid-template-columns:10px minmax(0,1fr) auto;gap:8px;align-items:center;color:var(--cw-muted);font-size:12px}.ca-list-row b{color:var(--cw-text);font-weight:600}.ca-stacked{display:flex;overflow:hidden;border-radius:7px;height:12px;background:#29334c}.ca-stacked i{display:block;height:100%;flex:none}.ca-extra{margin-top:5px}.ca-extra summary{cursor:pointer;font-size:12px;color:var(--cw-muted)}.ca-extra .ca-list{margin-top:10px}.ca-holding-actions{display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end}.ca-holding-actions button{font-size:11px}.ca-holding-list{max-height:560px;overflow:auto;scrollbar-width:thin}.ca-view .cw-note{line-height:1.5}.ca-view .cw-pos{color:var(--cw-green)}.ca-view .cw-neg{color:var(--cw-red)}
 @media(max-width:900px){.ca-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.ca-grid{grid-template-columns:1fr}.ca-wide{grid-column:auto}}@media(max-width:480px){.ca-panel{padding:12px!important}.ca-heading #ca-period{width:100%}.ca-metric{padding:12px!important}.ca-history-tools #ca-coins{flex-basis:100%}.ca-chart canvas{height:180px}.ca-wide canvas{height:220px}.ca-coin{font-size:10px}.ca-holding-actions{max-width:92px}}
+
+/* Seções nativas recolhíveis, compactas e independentes. Mantenha os títulos
+   e avisos essenciais visíveis sem revelar valores quando ocultar estiver ativo. */
+.cw-fold-tools{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}.cw-fold-tools .cw-button{min-height:34px;padding:6px 11px;font-size:12px;color:var(--cw-muted);background:transparent}.cwatch details.cw-fold{padding:0!important;min-width:0;align-self:start}.cw-fold>summary.cw-fold-head{list-style:none;cursor:pointer;display:flex;gap:14px;align-items:center;justify-content:space-between;padding:16px 18px;min-width:0;min-height:58px;border-radius:14px}.cw-fold>summary::-webkit-details-marker{display:none}.cw-fold-label{display:grid;gap:3px;min-width:0}.cw-fold-label strong{font-size:16px;font-weight:680;color:var(--cw-text);letter-spacing:-.018em}.cw-fold-label>.cw-note{font-size:12px;line-height:1.35;overflow-wrap:anywhere}.cw-fold-chevron{display:block;flex:0 0 9px;width:9px;height:9px;margin-right:4px;border-right:2px solid var(--cw-accent);border-bottom:2px solid var(--cw-accent);transform:rotate(-45deg);transition:transform .15s}.cw-fold[open]>summary .cw-fold-chevron{transform:rotate(45deg) translate(-2px,-2px)}.cw-fold[open]>summary{border-radius:14px 14px 0 0;border-bottom:1px solid var(--cw-line)}.cw-fold-body{padding:16px 18px 18px;min-width:0}.cw-fold-source{text-align:right;margin-bottom:6px}.cw-fold-body>.cw-note:last-child{margin-top:12px}.cw-duo,.ca-grid{align-items:start}.ca-history-tools{padding:0;border:0;background:transparent}.ca-period-row{flex-basis:100%}.ca-period-row #ca-period{width:fit-content;max-width:100%}.ca-period-row+.cw-note{margin-top:4px}.cw-defi-box{padding:0}.cw-defi-box>summary .cw-wallet-summary{align-items:center}.cw-defi-box .cw-wallet-body{min-width:0;overflow:hidden}.cw-defi-box .cw-wallet-body .cw-note{overflow-wrap:anywhere}.cw-defi-box .cw-wallet-head{padding:0 0 8px}.cw-fold .ca-chart{min-width:0}.cw-fold:not([open])>.cw-fold-body{display:none}
+@media(max-width:650px){.cw-fold-tools{justify-content:flex-end}.cw-fold-tools .cw-button{flex:0 1 auto;min-height:36px}.cw-fold>summary.cw-fold-head{padding:12px 14px;min-height:54px}.cw-fold-label strong{font-size:15px}.cw-fold-label>.cw-note{font-size:11px}.cw-fold-body{padding:12px 14px 14px}.ca-period-row #ca-period{width:100%}.cw-fold-body .cw-note{overflow-wrap:anywhere}}
+@media(prefers-reduced-motion:reduce){.cw-fold-chevron{transition:none}}
+
 </style>

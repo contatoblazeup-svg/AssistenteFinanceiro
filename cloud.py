@@ -369,7 +369,7 @@ def application(env,start):
                 n=secrets.token_urlsafe(24);return respond(200,login_html(n),'text/html; charset=utf-8',n)
             raise
         if method=='GET':
-            if path=='/api/health': return respond(200,{'ok':True,'mode':'cloud-private','version':'9'})
+            if path=='/api/health': return respond(200,{'ok':True,'mode':'cloud-private','version':'10'})
             if path=='/api/insights':
                 q=parse_qs(env.get('QUERY_STRING',''),keep_blank_values=True,max_num_fields=2)
                 if set(q)-{'period','month'} or any(len(v)!=1 for v in q.values()): raise ValueError()
