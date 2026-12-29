@@ -114,6 +114,47 @@ def merge_preserving_previous(fresh, previous, selected_ids, failed, incomplete_
     result=dict(fresh)
     result['txs']=_merge_transactions(incoming,preserved)
     result['contas']=_merge_accounts(fresh.get('contas',[]),real_previous.get('contas',[]))
+    if 'entries' in fresh or 'entries' in real_previous:
+        new_entries={str(e['id']):dict(e) for e in fresh.get('entries',[])}
+        invalidated={str(x) for x in fresh.get('invalidatedEntryIds',[])}
+        for old in real_previous.get('entries',[]):
+            key=str(old['id'])
+            updated=new_entries.get(key)
+            if updated is not None:
+                if (old.get('sourceItemId'),old.get('sourceAccountId')) != (updated.get('sourceItemId'),updated.get('sourceAccountId')):
+                    raise PluggyError('Identificador de entrada entre contas diferentes; histórico preservado.')
+                # Uma ausência de metadados numa nova leitura não invalida
+                # evidência de transferência própria já comprovada.
+                if (updated.get('kind')=='unknown' and old.get('kind')=='internal' and
+                        old.get('date')==updated.get('date') and old.get('amount')==updated.get('amount')):
+                    updated['kind']='internal'
+            elif key not in invalidated or old.get('sourceItemId') not in complete:
+                new_entries[key]=dict(old)
+        result['entries']=list(new_entries.values())
+    if 'bills' in fresh or 'bills' in real_previous:
+        new_bills={str(b['id']):dict(b) for b in fresh.get('bills',[])}
+        for old in real_previous.get('bills',[]):
+            key=str(old['id'])
+            updated=new_bills.get(key)
+            if updated is not None:
+                if (old.get('sourceItemId'),old.get('sourceAccountId')) != (updated.get('sourceItemId'),updated.get('sourceAccountId')):
+                    raise PluggyError('Identificador de fatura entre contas diferentes; histórico preservado.')
+                old_paid, new_paid=old.get('paid'), updated.get('paid')
+                if (old_paid is not None and old.get('total')==updated.get('total') and
+                        old.get('currency')==updated.get('currency') and
+                        (new_paid is None or (old.get('sourceItemId') not in complete and new_paid<old_paid))):
+                    # Em coleta parcial, ausência/redução de pagamentos não
+                    # é confirmação de estorno. Mostre dado anterior como antigo.
+                    new_bills[key]={**old,'state':'stale'}
+            else:
+                new_bills[key]={**old,'state':'stale'}
+        result['bills']=list(new_bills.values())
+    if 'entriesCoverage' in fresh:
+        result['entriesCoverage']=dict(fresh['entriesCoverage'])
+        if failed_ids or incomplete_ids or any(e.get('sourceItemId') not in complete for e in result.get('entries',[])):
+            result['entriesCoverage']['state']='partial'
+    elif 'entriesCoverage' in real_previous:
+        result['entriesCoverage']={**real_previous['entriesCoverage'],'state':'partial'}
     return result
 
 
@@ -206,6 +247,8 @@ def sync_once(client, db_path=DB_PATH, *, wanted=None, now=None):
         date_from=(clock().astimezone(BR).date()-timedelta(days=430)).isoformat()
         previous_real=not preliminary.get('exemplo')
         old_txs=preliminary.get('txs',[]) if previous_real else []
+        old_entries=preliminary.get('entries',[]) if previous_real else []
+        old_bills=preliminary.get('bills',[]) if previous_real else []
         names={}
         all_account_ids=set()
         for item in items:
@@ -232,8 +275,10 @@ def sync_once(client, db_path=DB_PATH, *, wanted=None, now=None):
                     aids.add(aid)
                     if str(account['type']).upper()=='CREDIT':
                         local_bills[aid]=_rows(client.bills(aid),'faturas')
+                        if not local_bills[aid] and any(b.get('sourceItemId')==iid and b.get('sourceAccountId')==aid for b in old_bills):
+                            incomplete.add(iid)
                     local_tx[aid]=_rows(client.transactions(aid,date_from),'transações')
-                    if not local_tx[aid] and any(t.get('sourceItemId')==iid and t.get('sourceAccountId') in (None,aid) for t in old_txs):
+                    if not local_tx[aid] and any(t.get('sourceItemId')==iid and t.get('sourceAccountId') in (None,aid) for t in old_txs+old_entries):
                         incomplete.add(iid)
                 raw_count=sum(len(ts) for ts in local_tx.values())
                 if not raw_count and preliminary.get('exemplo'):
@@ -260,6 +305,11 @@ def sync_once(client, db_path=DB_PATH, *, wanted=None, now=None):
         if not success:
             raise PluggyError('Nenhuma conexão produziu dados utilizáveis; base local preservada.')
         fresh['txs']=[t for t in fresh.get('txs',[]) if str(t.get('sourceItemId')) in success]
+        fresh['entries']=[e for e in fresh.get('entries',[]) if str(e.get('sourceItemId')) in success]
+        fresh['bills']=[b for b in fresh.get('bills',[]) if str(b.get('sourceItemId')) in success]
+        fresh['entriesCoverage']['requestedFrom']=date_from
+        if failed or incomplete or fresh['entriesCoverage'].get('from') is None:
+            fresh['entriesCoverage']['state']='partial'
         filtered_accounts=[]
         for acc in fresh.get('contas',[]):
             valid_ids=[iid for iid in acc.get('sourceItemIds',[]) if str(iid) in success]
@@ -299,12 +349,13 @@ def sync_once(client, db_path=DB_PATH, *, wanted=None, now=None):
                 if key in normalized:
                     tx['cat']=normalized[key]
             if 'wealth' in previous: merged['wealth']=previous['wealth']
+            if 'crypto' in previous: merged['crypto']=previous['crypto']
             merged['regras']=rules
             if 'meta' in previous: merged['meta']=previous['meta']
             merged['aviso']='; '.join(dict.fromkeys(warning_messages))[:4000]
             merged['syncStatus']={'state':state,'updatedAt':finished,'message':message,
                                   'items':_status_rows(rows,previous,started,finished)}
-            for k in ('observedTxIds','suppressedTxIds','incompleteItemIds','failedItemIds','avisos'):
+            for k in ('observedTxIds','suppressedTxIds','incompleteItemIds','failedItemIds','avisos','invalidatedEntryIds'):
                 merged.pop(k,None)
             return merged
 

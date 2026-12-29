@@ -1,5 +1,5 @@
-# Assistente Financeiro — V5
+# Assistente Financeiro — V6
 
-Painel financeiro pessoal com seção Patrimônio.
+Painel financeiro pessoal com patrimônio, entradas, análise financeira, relatórios e acompanhamento de criptoativos somente leitura.
 
-O repositório contém o código, testes e dados fictícios de demonstração. Não contém credenciais nem dados bancários reais.
+O repositório contém código, testes e dados fictícios de demonstração, sem credenciais nem dados bancários reais.

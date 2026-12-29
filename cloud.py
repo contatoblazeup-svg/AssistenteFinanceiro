@@ -3,12 +3,14 @@ import os, json, re, secrets, tempfile, uuid, hmac
 from pathlib import Path
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode, urlsplit, parse_qs
 from http.cookies import SimpleCookie, CookieError
 from http import HTTPStatus
 from server import _render_document, _content_security_policy, _reject_json_constant, _finite_float, _bounded_int, _unique_object
 import storage
 import wealth
+import insights
+import crypto_watch
 from pluggy_client import PluggyClient, PluggyError
 from sync_pluggy import sync_once
 
@@ -118,6 +120,14 @@ def save_state(c,row,payload):
 
 def mutate(c,path,body):
     row=load_state(c)
+    if path=='/api/crypto/settings':
+        payload=dict(row['payload'])
+        payload['crypto']=crypto_watch.validate_settings(body)
+        save_state(c,row,payload)
+        return {'ok':True,'crypto':payload['crypto']}
+    if path=='/api/crypto':
+        if body: raise ValueError()
+        return {'ok':True,'snapshot':crypto_watch.refresh(crypto_watch.validate_settings(row['payload'].get('crypto',crypto_watch.DEFAULT)))}
     if path=='/api/wealth':
         if body: raise ValueError()
         wanted={x.strip() for x in os.environ.get('PLUGGY_ITEM_IDS','').split(',') if x.strip()}
@@ -163,9 +173,13 @@ body{{background:#111827;color:#f5f7fa;font:16px system-ui;min-height:100vh;disp
 
 def panel_html(payload,nonce):
     template=(ROOT/'web/modelo.html').read_text(encoding='utf-8')
-    controls='''<section style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0"><button id="cloud-sync" class="btn">Sincronizar bancos</button><a href="/api/export" class="btn" download>Exportar dados</a><button id="cloud-import" class="btn">Importar backup</button><input id="cloud-file" type="file" accept=".json,application/json" hidden><button id="cloud-logout" class="btn">Sair</button><span id="cloud-status" role="status"></span></section>'''
+    controls='''<section style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0"><button id="cloud-sync" class="btn">Sincronizar bancos</button><a href="/api/export" class="btn" download>Exportar dados</a><button id="cloud-import" class="btn">Importar backup</button><input id="cloud-file" type="file" accept=".json,application/json" hidden><button id="cloud-privacy" class="btn" type="button">Ocultar valores</button><button id="cloud-logout" class="btn">Sair</button><span id="cloud-status" role="status"></span></section>'''
     script='''<script>
 const cloudStatus=document.getElementById('cloud-status');
+const privacy=document.getElementById('cloud-privacy');
+const privacyLabel=()=>{privacy.textContent=document.body.classList.contains('ocultar')?'Mostrar valores':'Ocultar valores'};
+privacy.addEventListener('click',()=>{document.body.classList.toggle('ocultar');try{localStorage.setItem('ctrl-ocultar',document.body.classList.contains('ocultar')?'1':'0')}catch{}privacyLabel()});
+new MutationObserver(privacyLabel).observe(document.body,{attributes:true,attributeFilter:['class']});privacyLabel();
 async function cloudPost(path,body){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(r.status===401){location.replace('/');throw Error('Sessão expirada.')}if(!r.ok){const j=await r.json().catch(()=>({}));throw Error(j.error||'Operação não concluída.')}return r.json()}
 document.getElementById('cloud-sync').addEventListener('click',async e=>{const b=e.currentTarget;b.disabled=true;cloudStatus.textContent='Sincronizando…';try{await cloudPost('/api/sync',{});location.reload()}catch(err){cloudStatus.textContent=err.message;b.disabled=false}});
 document.getElementById('cloud-logout').addEventListener('click',async()=>{try{await cloudPost('/api/logout',{});location.replace('/')}catch(err){cloudStatus.textContent=err.message}});
@@ -173,11 +187,22 @@ document.getElementById('cloud-import').addEventListener('click',()=>document.ge
 document.getElementById('cloud-file').addEventListener('change',async e=>{const f=e.target.files[0];if(!f)return;if(!confirm('Substituir os dados atuais pelo backup selecionado? Uma cópia anterior será mantida no servidor.')){e.target.value='';return}try{if(f.size>3500000)throw Error('Arquivo acima do limite.');await cloudPost('/api/import',JSON.parse(await f.text()));location.reload()}catch(err){cloudStatus.textContent=err.message;e.target.value=''}});
 window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
 </script>'''
-    nav='<a data-nav="patrimonio"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 20h18M5 16l5-5 4 3 6-8M15 6h5v5"/></svg>Patrimônio</a>'
-    wealth_section=(ROOT/'web/wealth.html').read_text(encoding='utf-8')
-    wealth_script='<script>'+ (ROOT/'web/wealth.js').read_text(encoding='utf-8')+'</script>'
-    template=template.replace('</nav>',nav+'</nav>',1).replace('</main>',wealth_section+'</main>',1)
-    template=template.replace('<main>','<main>'+controls,1).replace('</body>',script+wealth_script+'</body>',1)
+    def menu(page,title,shape):
+        return f'<a data-nav="{page}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">{shape}</svg>{title}</a>'
+    nav=''.join([
+        menu('entradas','Entradas','<path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>'),
+        menu('patrimonio','Patrimônio','<path d="M3 20h18M5 16l5-5 4 3 6-8M15 6h5v5"/>'),
+        menu('analise','Análise','<path d="M3 20h18M5 15l5-5 4 3 7-8M5 20v-2m5 2v-5m5 5v-3m5 3v-8"/>'),
+        menu('relatorios','Relatórios','<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>'),
+        menu('crypto','Cripto','<path d="M9 3v18m4-18v3m0 12v3M6 6h9a3 3 0 0 1 0 6H6m3 0h7a3 3 0 0 1 0 6H6"/>')
+    ])
+    sections=''.join((ROOT/'web'/name).read_text(encoding='utf-8') for name in ('wealth.html','entries.html','insights.html','crypto.html'))
+    scripts=''.join('<script>'+ (ROOT/'web'/name).read_text(encoding='utf-8')+'</script>' for name in ('wealth.js','cashflow.js','insights.js','crypto.js'))
+    cash=(ROOT/'web/cashflow.html').read_text(encoding='utf-8')
+    template=template.replace('<body>','<body data-pg="geral">',1)
+    template=template.replace('</nav>',nav+'</nav>',1).replace('</main>',sections+'</main>',1)
+    template=re.sub(r'<a data-nav=', '<a role="button" tabindex="0" data-nav=',template)
+    template=template.replace('<main>','<main>'+controls+cash,1).replace('</body>',script+scripts+'</body>',1)
     return _render_document(template,payload,nonce)
 
 def app_response(start,status,body,typ='application/json; charset=utf-8',nonce=None,extra=()):
@@ -222,13 +247,20 @@ def application(env,start):
                 n=secrets.token_urlsafe(24);return respond(200,login_html(n),'text/html; charset=utf-8',n)
             raise
         if method=='GET':
-            if path=='/api/health': return respond(200,{'ok':True,'mode':'cloud-private'})
+            if path=='/api/health': return respond(200,{'ok':True,'mode':'cloud-private','version':'6'})
+            if path=='/api/insights':
+                q=parse_qs(env.get('QUERY_STRING',''),keep_blank_values=True,max_num_fields=2)
+                if set(q)-{'period','month'} or any(len(v)!=1 for v in q.values()): raise ValueError()
+                period=q.get('period',['month'])[0]
+                month=q.get('month',[None])[0]
+                if period not in ('month','quarter','semester','year') or (month is not None and not re.fullmatch(r'20\d{2}-(0[1-9]|1[0-2])',month)): raise ValueError()
+                return respond(200,insights.build_insights(load_state(c)['payload'],month=month,period=period))
             if path in ('/','/index.html','/api/data','/api/export'):
                 payload=load_state(c)['payload']
                 if path in ('/','/index.html'):
                     n=secrets.token_urlsafe(24);return respond(200,panel_html(payload,n),'text/html; charset=utf-8',n)
                 return respond(200,payload,extra=[('Content-Disposition','attachment; filename="assistente-financeiro.json"')] if path=='/api/export' else ())
-        if method=='POST' and path in ('/api/categories','/api/rules','/api/settings','/api/import','/api/sync','/api/wealth'):
+        if method=='POST' and path in ('/api/categories','/api/rules','/api/settings','/api/import','/api/sync','/api/wealth','/api/crypto','/api/crypto/settings'):
             return respond(200,mutate(c,path,read_body(env)))
         raise Problem(404,'Rota não encontrada.')
     except Problem as e: return respond(e.status,{'error':e.message})

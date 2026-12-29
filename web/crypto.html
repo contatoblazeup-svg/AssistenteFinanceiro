@@ -1,0 +1,86 @@
+<section class="page" data-page="crypto" aria-label="Criptoativos">
+ <div class="cwatch">
+  <header class="cw-head"><div><h1>Criptoativos</h1><p>Mercado, carteira e posições DeFi em um só lugar.</p></div><div class="cw-actions"><button type="button" id="cw-hide" class="cw-button">Ocultar valores</button><button type="button" id="cw-refresh" class="cw-button cw-primary">Atualizar cotações e carteiras</button></div></header>
+  <p role="status" aria-live="polite" id="cw-status" class="cw-note">Use Atualizar para consultar as integrações.</p>
+  <section class="cw-grid" id="cw-summary" aria-label="Resumo cripto"></section>
+  <section class="card cw-panel">
+   <div class="cw-subhead"><div><h2>Radar de mercado</h2><p>Preços em reais e dólares · variação em reais nas últimas 24h</p></div><span class="cw-source">CoinGecko</span></div>
+   <div id="cw-prices" class="cw-quotes"></div>
+  </section>
+  <div class="cw-duo">
+   <section class="card cw-panel">
+    <div class="cw-subhead"><div><h2>Minha carteira</h2><p>Posições manuais da sua carteira e participação por ativo.</p></div></div>
+    <div id="cw-holdings"></div>
+    <details class="cw-settings"><summary>Adicionar ou importar posições</summary>
+      <p class="cw-note">O CoinGecko não disponibiliza API para extrair a carteira pessoal da conta. Informe as quantidades que deseja acompanhar, sem vincular login ou tornar sua carteira pública.</p>
+      <form id="cw-holding-form" class="cw-form">
+        <label>Coin ID do CoinGecko<input type="text" id="cw-coin" list="cw-coin-list" maxlength="80" placeholder="bitcoin" pattern="[a-z0-9][a-z0-9-]{0,79}" required><datalist id="cw-coin-list"></datalist></label>
+        <label>Quantidade<input type="text" id="cw-qty" maxlength="32" placeholder="0,25" inputmode="decimal" required></label>
+        <button class="cw-button" type="submit">Salvar posição</button>
+      </form>
+      <label class="cw-label" for="cw-csv">Importar várias posições (CSV: id;quantidade)</label>
+      <textarea id="cw-csv" maxlength="20000" rows="4" placeholder="bitcoin;0,25&#10;ethereum;1,5"></textarea>
+      <button class="cw-button" type="button" id="cw-csv-save">Mesclar posições</button>
+      <p class="cw-note">Cada ID informado substitui a quantidade anterior do mesmo ativo. Não é histórico de transações nem cálculo de lucro.</p>
+    </details>
+   </section>
+   <section class="card cw-panel">
+    <div class="cw-subhead"><div><h2>Alocação da carteira</h2><p>Participação calculada só sobre posições manuais com preço disponível.</p></div></div>
+    <div id="cw-allocation"></div>
+   </section>
+  </div>
+  <section class="card cw-panel">
+   <div class="cw-subhead"><div><h2>Wallet watcher</h2><p>Saldos on-chain por endereço público e rede selecionada.</p></div><span class="cw-source">Somente leitura</span></div>
+   <div id="cw-wallets"></div>
+   <details class="cw-settings"><summary>Adicionar carteira pública</summary>
+    <p class="cw-note">Somente endereços públicos. Nunca informe seed, chave privada ou senha. Ao atualizar, os endereços e as redes escolhidos são enviados ao CoinGecko (plano Analyst ou superior para saldos) e, se selecionado, à Aave.</p>
+    <form id="cw-wallet-form" class="cw-form cw-wallet-form">
+      <label>Nome<input id="cw-wallet-label" required maxlength="50" placeholder="Carteira principal"></label>
+      <label>Endereço público<input id="cw-wallet-address" required maxlength="44" autocomplete="off" spellcheck="false" placeholder="0x… ou endereço Solana"></label>
+      <fieldset><legend>Redes</legend><div id="cw-networks" class="cw-checks"></div></fieldset>
+      <label class="cw-checkbox"><input type="checkbox" id="cw-aave" checked> Consultar posições Aave V3 nas redes EVM</label>
+      <button class="cw-button" type="submit">Salvar carteira</button>
+    </form>
+   </details>
+  </section>
+  <section class="card cw-panel">
+   <div class="cw-subhead"><div><h2>Aave V3 · DeFi</h2><p>Ofertas, empréstimos, taxas anuais e fator de saúde por mercado.</p></div><span class="cw-source">Monitoramento</span></div>
+   <div id="cw-defi"></div>
+  </section>
+  <p class="cw-note cw-disclaimer">Os totais da carteira manual, saldos on-chain e DeFi são apresentados separadamente para não contar os mesmos ativos duas vezes. Cotações e APYs variam, não representam retorno futuro. Fator de saúde abaixo de 1 indica possibilidade de liquidação na Aave; nenhum índice é garantia de segurança. Nenhuma operação é executada neste painel.</p>
+ </div>
+</section>
+<style>
+body[data-pg=crypto] .top{display:none!important}
+.cwatch{display:grid;gap:16px;min-width:0}
+.cwatch h1,.cwatch h2,.cwatch p{margin:0}
+.cw-head{display:flex;gap:16px;align-items:center;justify-content:space-between;flex-wrap:wrap}.cw-head h1{font-size:clamp(25px,4vw,36px);letter-spacing:-.045em}
+.cw-head p,.cw-note,.cw-subhead p{color:var(--mut);font-size:13px;line-height:1.6}
+.cw-actions{display:flex;gap:8px;flex-wrap:wrap}
+.cw-button{display:inline-flex;align-items:center;justify-content:center;min-height:39px;padding:9px 14px;border:1px solid var(--line2);border-radius:10px;background:var(--card);font-weight:650;font-size:13px;color:inherit;cursor:pointer}
+.cw-button:hover{border-color:var(--blue)}.cw-button:focus-visible,.cwatch summary:focus-visible,.cwatch input:focus-visible,.cwatch textarea:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.cw-button:disabled{opacity:.6;cursor:wait}.cw-primary{color:#141820;background:var(--blue);border-color:var(--blue)}.cw-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.cw-metric{padding:20px!important;display:flex;flex-direction:column;gap:6px;min-width:0}.cw-metric:first-child{border-color:#b38b4d;background:linear-gradient(120deg,var(--card),var(--soft))}
+.cw-metric strong{font-size:clamp(21px,2.5vw,30px);letter-spacing:-.045em;overflow-wrap:anywhere}
+.cw-panel{padding:20px!important;min-width:0}.cw-subhead{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:16px}.cw-subhead h2{font-size:16px;margin-bottom:5px}.cw-source{color:var(--mut);font-size:12px;border:1px solid var(--line);border-radius:6px;padding:4px 8px;white-space:nowrap}
+.cw-duo{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.85fr);gap:12px}
+.cw-quotes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.cw-quote{border:1px solid var(--line);border-radius:12px;background:var(--soft);padding:13px;display:grid;gap:10px;min-width:0}.cw-quote-head{display:flex;gap:9px;align-items:center;min-width:0}
+.cw-mark{width:36px;height:36px;flex:0 0 36px;border-radius:11px;display:grid;place-items:center;font-weight:750;font-size:12px;color:var(--blue);background:var(--card);border:1px solid var(--line2)}
+.cw-quote-name,.cw-asset{display:flex;flex-direction:column;gap:1px;min-width:0;overflow-wrap:anywhere}.cw-quote-name b,.cw-asset b{font-size:14px}.cw-quote-name small,.cw-asset small,.cw-table small{font-size:12px;color:var(--mut)}.cw-quote-price{font-size:clamp(15px,2vw,21px);font-weight:700;letter-spacing:-.025em;overflow-wrap:anywhere}
+.cw-quote-foot{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:baseline;color:var(--mut);font-size:12px}.cw-change{font-weight:650}.cw-pos{color:var(--green)!important}.cw-neg{color:var(--pink)!important}
+.cw-empty{padding:20px 14px;border:1px dashed var(--line2);border-radius:10px;color:var(--mut);font-size:13px;line-height:1.6}
+.cw-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:8px;padding:11px 0;border-bottom:1px solid var(--line)}.cw-row:last-child{border:0}.cw-money{font-weight:650;text-align:right;font-size:14px;overflow-wrap:anywhere}
+.cw-remove{border:1px solid var(--line2);border-radius:8px;background:var(--card);padding:5px 8px;cursor:pointer;font-size:12px;color:var(--mut)}
+.cw-track{height:7px;background:var(--soft);border-radius:8px;overflow:hidden;grid-column:1/-1}.cw-fill{height:100%;display:block;border-radius:8px;background:var(--blue)}
+.cw-settings{padding-top:13px;margin-top:14px;border-top:1px solid var(--line);display:block}.cw-settings summary{cursor:pointer;font-size:13px;font-weight:650;line-height:2}.cw-form{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;margin:12px 0}.cw-form label:not(.cw-checkbox){display:flex;flex-direction:column;gap:4px;flex:1 1 130px;min-width:0;font-size:12px;color:var(--mut)}
+.cwatch input:not([type=checkbox]),.cwatch textarea{border:1px solid var(--line2);border-radius:9px;background:var(--card);color:inherit;width:100%;min-width:0;padding:10px;font:inherit;box-sizing:border-box}.cwatch textarea{margin:5px 0 8px;resize:vertical;font-size:13px}.cw-label{font-size:12px;color:var(--mut)}
+.cw-wallet-form fieldset{flex:1 1 100%;min-width:0;border:1px solid var(--line);border-radius:9px;padding:10px}.cw-wallet-form legend{font-size:12px;color:var(--mut);padding:0 5px}.cw-checks{display:flex;gap:9px 14px;flex-wrap:wrap}.cw-checkbox{display:flex!important;align-items:center;gap:6px;font-size:13px;color:var(--mut)}.cw-wallet-form label.cw-checkbox{flex:1 1 100%}
+.cw-wallet-box{border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}.cw-wallet-box:last-child{margin-bottom:0}.cw-wallet-head{display:flex;align-items:flex-start;gap:10px;justify-content:space-between;flex-wrap:wrap;padding-bottom:10px}.cw-wallet-head h3{font-size:15px;margin:0 0 3px}.cw-wallet-head code{font-size:11px;color:var(--mut)}.cw-wallet-head strong{display:block;font-size:20px;letter-spacing:-.03em}
+.cw-chains{display:flex;flex-wrap:wrap;gap:7px;margin:9px 0}.cw-chain{border:1px solid var(--line);border-radius:7px;padding:5px 8px;font-size:12px;color:var(--mut)}
+.cw-scroll{overflow-x:auto}.cw-table{width:100%;border-collapse:collapse;min-width:480px;font-size:13px}.cw-table th,.cw-table td{padding:11px 8px;border-bottom:1px solid var(--line);text-align:left}.cw-table th{font-size:12px;color:var(--mut);font-weight:600}.cw-table td small{display:block}.cw-health{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0 14px}.cw-health-card{flex:1 1 160px;background:var(--soft);padding:11px;border-radius:9px;font-size:13px}.cw-health-card strong{display:block;font-size:19px;margin:5px 0}
+.cw-disclaimer{border-left:3px solid var(--blue);padding-left:12px}
+body.ocultar .cw-value{filter:blur(7px);user-select:none}
+@media(max-width:900px){.cw-duo{grid-template-columns:1fr}.cw-quotes{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:570px){.cw-grid{grid-template-columns:1fr}.cw-quotes{grid-template-columns:1fr 1fr}.cw-panel,.cw-metric{padding:15px!important}.cw-quote{padding:10px}.cw-mark{width:29px;height:29px;flex-basis:29px;font-size:10px}.cw-quote-name b{font-size:12px}.cw-quote-name small{font-size:10px}.cw-actions{width:100%}.cw-actions button{flex:1}.cw-quotes .cw-quote-price{font-size:14px}.cw-form .cw-button{width:100%}}
+@media(max-width:360px){.cw-quotes{grid-template-columns:1fr}}
+</style>

@@ -376,13 +376,93 @@ def _make_transaction(row, month, origin, amount, desc, *, kind=None, category=N
     }
 
 
+
+def _entry_kind(row, matched_by_transfer):
+    """Classifica entradas por evidência, não por uma suposição de renda."""
+    tx = row['tx']
+    pdoc, rdoc = _documents(tx)
+    op = _code(tx.get('operationType'))
+    cat = _code(tx.get('category'))
+    desc = _norm(_description(tx))
+    if pdoc and pdoc == rdoc or row['id'] in matched_by_transfer:
+        return 'internal'
+    if _investment(tx):
+        return 'investment'
+    if (op in {'REFUND', 'REVERSAL', 'CASHBACK', 'ESTORNO', 'REEMBOLSO', 'DEVOLUCAO'} or
+            re.search(r'\b(?:ESTORNO|REEMBOLSO|DEVOLUCAO|CASHBACK)\b', desc)):
+        return 'refund'
+    # Crédito de empréstimo não é renda, mesmo se nominalmente salário/consignado.
+    if re.search(r'\b(?:EMPRESTIMO|CREDITO CONSIGNADO|FINANCIAMENTO|ADIANTAMENTO)\b', desc):
+        return 'unknown'
+    income_ops = {'SALARY', 'PAYROLL', 'SALARIO', 'FOLHA_DE_PAGAMENTO', 'PRO_LABORE',
+                  'RETIREMENT', 'PENSION', 'APOSENTADORIA', 'PENSAO', 'REMUNERACAO'}
+    if (op in income_ops or cat in income_ops or
+            (not _is_transfer(tx) and re.match(
+                r'^(?:(?:CREDITO|PAGAMENTO|DEPOSITO) (?:DE |DO |DA )?)?(?:SALARIO|FOLHA DE PAGAMENTO|PRO LABORE|APOSENTADORIA|PENSAO|REMUNERACAO)\b', desc))):
+        return 'income'
+    if _is_transfer(tx) and pdoc and rdoc and pdoc != rdoc:
+        return 'external'
+    return 'unknown'
+
+
+def _official_bill(ctx, raw, today, now):
+    """Valores oficiais da API. Ausência de pagamentos não vira quitação."""
+    if not isinstance(raw, dict) or not _valid_id(raw.get('id')):
+        return None
+    due = _date(raw.get('dueDate'), preserve_midnight=True)
+    if not due:
+        return None
+    currency = _code(raw.get('totalAmountCurrencyCode') or raw.get('currencyCode') or
+                     ctx['account'].get('currencyCode'))
+    if currency not in {'BRL', 'BRL_REAL'}:
+        return None
+    total = _cents(raw.get('totalAmount'))
+    paid = None
+    payments = raw.get('payments')
+    if isinstance(payments, list):
+        valid = True
+        points, seen = [], {}
+        for payment in payments:
+            if not isinstance(payment, dict):
+                valid = False
+                break
+            dt = _date(payment.get('paymentDate'), preserve_midnight=True)
+            value = _cents(payment.get('amount'))
+            cur = _code(payment.get('currencyCode') or currency)
+            if not dt or dt > today or value is None or value < 0 or cur not in {'BRL', 'BRL_REAL'}:
+                valid = False
+                break
+            pid = payment.get('id')
+            identity = ('id', str(pid)) if _valid_id(pid) else ('no-id', dt, value)
+            point = (dt, value)
+            if identity in seen:
+                # Identidade repetida sem identificador próprio é ambígua.
+                if identity[0] == 'no-id' or seen[identity] != point:
+                    valid = False
+                    break
+                continue
+            seen[identity] = point
+            points.append(value)
+        if valid and sum(points) <= MAX_CENTS:
+            paid = sum(points)
+    outstanding = max(0, total - paid) if total is not None and paid is not None else None
+    return {
+        'id': str(raw['id']), 'banco': ctx['bank'], 'sourceItemId': ctx['iid'],
+        'sourceAccountId': ctx['aid'], 'dueDate': due.isoformat(), 'month': _month(due),
+        'currency': 'BRL', 'total': None if total is None else total / 100,
+        'paid': None if paid is None else paid / 100,
+        'open': None if outstanding is None else outstanding / 100,
+        'state': 'ok' if total is not None and paid is not None else 'partial',
+        'updatedAt': now.isoformat(timespec='seconds'),
+    }
+
 def build_payload(items, accounts_by_item, bills_by_account, transactions_by_account, *, now=None):
     now = now or datetime.now(BR)
     if now.tzinfo is None:
         now = now.replace(tzinfo=BR)
     now = now.astimezone(BR)
     today = now.date()
-    payload = {'atualizado': now.strftime('%Y-%m-%dT%H:%M'), 'contas': [], 'regras': {}, 'txs': [], 'avisos': []}
+    payload = {'atualizado': now.strftime('%Y-%m-%dT%H:%M'), 'contas': [], 'regras': {}, 'txs': [], 'avisos': [], 'entries': [], 'bills': []}
     rows, account_rows, account_context = {}, defaultdict(list), {}
     observed, suppressed, incomplete, failed, collisions = set(), set(), set(), set(), set()
     reliable = defaultdict(int)
@@ -612,6 +692,67 @@ def build_payload(items, accounts_by_item, bills_by_account, transactions_by_acc
                 continue
             transfer_edges[row['id']].append(other['id'])
     transfer_matches = _mutual_unique(transfer_edges)
+    # A correspondência por valor/data é suficiente para o mecanismo antigo
+    # de conciliação, mas não constitui prova de renda nem de transferência
+    # própria na aba de entradas. Só referências iguais comprovam esse par.
+    proven_in = {rid for oid, rid in transfer_matches.items()
+                 if _transfer_refs(rows[oid]['tx']) & _transfer_refs(rows[rid]['tx'])}
+    entry_partial = False
+    bank_dates = defaultdict(list)
+    invalidated_entries = set()
+    for row in rows.values():
+        if row['typ'] != 'BANK':
+            continue
+        tx, cents, status = row['tx'], row['cents'], row['status']
+        direction = _code(tx.get('type'))
+        if status in {'CANCELLED', 'CANCELED', 'DELETED'} or (
+                direction == 'DEBIT' and status in {'POSTED', 'PENDING'}):
+            invalidated_entries.add(row['id'])
+        if status != 'POSTED':
+            continue
+        if row['date'] > today:
+            entry_partial = True
+            continue
+        bank_dates[(row['iid'], row['aid'])].append(row['date'])
+        if direction != 'CREDIT':
+            continue
+        ctx = account_context[(row['iid'], row['aid'])]
+        cur = _code(ctx['account'].get('currencyCode') or tx.get('currencyCode'))
+        # Um tipo CREDIT com valor negativo, ou moeda não demonstrada,
+        # não é convertido à força em entrada positiva.
+        if cents == 0:
+            continue
+        if cents < 0 or cur not in {'BRL', 'BRL_REAL'}:
+            entry_partial = True
+            continue
+        payload['entries'].append({
+            'id': row['id'], 'banco': row['bank'], 'date': row['date'].isoformat(),
+            'desc': _safe_desc(_description(tx)), 'amount': cents / 100, 'kind': _entry_kind(row, proven_in),
+            'status': 'POSTED', 'currency': 'BRL', 'sourceItemId': row['iid'], 'sourceAccountId': row['aid'],
+        })
+    bank_keys = {key for key, ctx in account_context.items() if ctx['typ'] == 'BANK'}
+    observed_from = max((min(bank_dates[k]) for k in bank_keys), default=None) if bank_keys and all(bank_dates[k] for k in bank_keys) else None
+    payload['entriesCoverage'] = {'from': observed_from.isoformat() if observed_from else None,
+                                  'to': today.isoformat(), 'updatedAt': now.isoformat(timespec='seconds'),
+                                  'state': 'ok' if observed_from and not entry_partial else 'partial'}
+    payload['invalidatedEntryIds'] = sorted(invalidated_entries)
+    bill_rows, bill_conflicts = {}, set()
+    for ctx in account_context.values():
+        if ctx['typ'] != 'CREDIT':
+            continue
+        for raw in ctx['raw_bills']:
+            bill = _official_bill(ctx, raw, today, now)
+            if bill is None:
+                continue
+            bid = bill['id']
+            if bid in bill_conflicts:
+                continue
+            if bid in bill_rows and bill_rows[bid] != bill:
+                bill_conflicts.add(bid); del bill_rows[bid]
+                warn(ctx, 'fatura duplicada com dados divergentes; posição preservada até revisão.')
+                continue
+            bill_rows[bid] = bill
+    payload['bills'] = list(bill_rows.values())
     for row in outgoing:
         if row['id'] in transfer_matches:
             suppress(row)
@@ -663,7 +804,7 @@ def build_payload(items, accounts_by_item, bills_by_account, transactions_by_acc
                     break
                 dt = _date(payment.get('paymentDate'), preserve_midnight=True)
                 cents = _cents(payment.get('amount'))
-                currency = _code(payment.get('currencyCode') or bill.get('currencyCode'))
+                currency = _code(payment.get('currencyCode') or bill.get('totalAmountCurrencyCode') or bill.get('currencyCode'))
                 if not dt or cents is None or not cents or currency not in {'BRL', 'BRL_REAL'}:
                     points = None
                     break
@@ -789,6 +930,8 @@ def build_payload(items, accounts_by_item, bills_by_account, transactions_by_acc
     payload['suppressedTxIds'] = sorted(suppressed)
     payload['incompleteItemIds'] = sorted(incomplete)
     payload['failedItemIds'] = sorted(failed)
+    if incomplete or failed:
+        payload['entriesCoverage']['state'] = 'partial'
     if payload['avisos']:
         payload['avisos'] = list(dict.fromkeys(payload['avisos']))
         payload['aviso'] = ' '.join(payload['avisos'])[:1000]

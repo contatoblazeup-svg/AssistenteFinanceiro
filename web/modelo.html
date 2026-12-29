@@ -763,7 +763,7 @@ function toggleHolder(h){off.has(h)?off.delete(h):off.add(h);try{localStorage.se
 // Mês de referência não desaparece quando um banco/categoria não tem gastos.
 const currentMonth=()=>{const s=String(PLUGGY.atualizado||'').slice(0,7);return /^\d{4}-(0[1-9]|1[0-2])$/.test(s)&&!PLUGGY.exemplo?s:new Intl.DateTimeFormat('sv-SE',{year:'numeric',month:'2-digit',timeZone:'America/Sao_Paulo'}).format(new Date())};
 const months=()=>{
- const observed=[...new Set(db.txs.map(t=>t.fatura))].sort();
+ const observed=[...new Set([...db.txs.map(t=>t.fatura),...(PLUGGY.entries||[]).map(t=>String(t.date).slice(0,7)),...(PLUGGY.bills||[]).map(t=>t.month)].filter(m=>/^\d{4}-(0[1-9]|1[0-2])$/.test(m)))].sort();
  if(PLUGGY.exemplo&&observed.length)return observed;
  const anchor=currentMonth();
  const first=observed.length&&observed[0]<anchor?observed[0]:anchor;
@@ -848,6 +848,7 @@ function render(){
   const[y,mo]=cur.split('-');$('#mTitle').innerHTML=`${MESES[mo-1]} <span>${y}</span>`;
   $('#bseg').innerHTML=['todos',...Object.keys(BANCOS)].map(b=>`<button data-b="${b}">${b==='todos'?'Todos':esc(BANCOS[b])}</button>`).join('');document.querySelectorAll('#bseg button').forEach(a=>a.classList.toggle('on',a.dataset.b===bank));
   renderHero();renderDiv();renderCards();renderCatGrid();renderAlerts();renderTop5();soNow=true;try{renderParc();renderCats();try{renderLancTopo()}catch(e){console.warn(e)}}finally{soNow=false}
+  window.__AF_VIEW={month:cur,bank};window.dispatchEvent(new Event('af-view'));
   const label=$('#svst'),status=PLUGGY.syncStatus;
   label.replaceChildren(document.createElement('i'),document.createTextNode(PLUGGY.exemplo?'Dados de exemplo':status?.state==='failed'?'Sincronização falhou':status?.state==='partial'?'Sincronização parcial':PLUGGY.atualizado?'Atualizado em '+String(PLUGGY.atualizado).slice(8,10)+'/'+String(PLUGGY.atualizado).slice(5,7)+' às '+String(PLUGGY.atualizado).slice(11,16):'Sem sincronização'));
   label.classList.toggle('off',status?.state==='partial');label.classList.toggle('fail',status?.state==='failed');
@@ -887,7 +888,7 @@ function renderParc(){
     <div class="plist few">${rows.length?rows.map(({x,known})=>`<div class="prow"><i class="ck"></i><span class="pn">${esc(tc(sn(x.desc)))}<span class="tag">${x.parc[0]+1}/${x.parc[1]}</span>${known?'<span class="tag">já registrada</span>':''}</span><span class="pv">${brl(x.amount)}</span></div>`).join(''):'<div class="empty">Nenhuma compra parcelada em andamento.</div>'}</div>`;
 }
 
-function marcaNav(p){document.querySelectorAll('.nav a[data-nav]').forEach(a=>a.classList.toggle('on',a.dataset.nav===p))}
+function marcaNav(p){document.querySelectorAll('.nav a[data-nav]').forEach(a=>{const active=a.dataset.nav===p;a.classList.toggle('on',active);if(active)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current')});if(matchMedia('(max-width:760px)').matches){document.querySelector('.nav a.on')?.scrollIntoView({block:'nearest',inline:'nearest',behavior:'smooth'})}}
 function setPage(p){if(!document.querySelector(`.page[data-page="${p}"]`))return;document.body.dataset.pg=p;page=p;
   document.querySelectorAll('.page').forEach(x=>x.classList.toggle('on',x.dataset.page===p));marcaNav(p);scrollTo({top:0})}
 function top5est(){
@@ -1026,7 +1027,7 @@ $('#mNext').onclick=()=>{const ms=months();cur=ms[ms.indexOf(cur)+1];render()};
 try{setTheme(localStorage.getItem(KEY+'-tema')||'dark')}catch(e){setTheme('dark')}
 
 initData();
-try{const q=new URLSearchParams(location.hash.slice(1));if(q.get('b')==='todos'||Object.hasOwn(BANCOS,q.get('b')))bank=q.get('b');if(q.get('m'))cur=q.get('m');if(q.get('t'))setTheme(q.get('t'));if(['geral','lanc','avisos'].includes(q.get('p')))setPage(q.get('p'))}catch(e){}
+try{const q=new URLSearchParams(location.hash.slice(1));if(q.get('b')==='todos'||Object.hasOwn(BANCOS,q.get('b')))bank=q.get('b');if(q.get('m'))cur=q.get('m');if(q.get('t'))setTheme(q.get('t'));if(['geral','lanc','avisos','patrimonio','entradas','analise','relatorios','crypto'].includes(q.get('p')))setPage(q.get('p'))}catch(e){}
 
 </script>
 <script type="text/plain" data-app="5">function pg2Ctl(){

@@ -1,0 +1,81 @@
+<section class="page insight-page" data-page="analise" aria-label="Análise financeira">
+  <header class="insight-heading"><div><h1>Inteligência financeira</h1><p>Diagnóstico do patrimônio, hábitos de consumo e oportunidades de economia.</p></div><button type="button" class="insight-secondary" id="insight-refresh">Atualizar análise</button></header>
+  <p role="status" id="insight-status" class="insight-status">Abra esta seção para analisar seus dados.</p>
+  <div id="insight-content" class="insight-content"></div>
+</section>
+<section class="page insight-page" data-page="relatorios" aria-label="Relatórios financeiros">
+  <header class="insight-heading"><div><h1>Relatórios financeiros</h1><p>Consulte os períodos encerrados e acompanhe sua evolução financeira.</p></div><button type="button" class="insight-secondary insight-no-print" id="report-print">Imprimir / salvar PDF</button></header>
+  <div class="card insight-toolbar insight-no-print">
+    <div class="insight-segments" role="group" aria-label="Período do relatório">
+      <button type="button" class="on" aria-pressed="true" data-insight-period="month">Mensal</button>
+      <button type="button" aria-pressed="false" data-insight-period="quarter">Trimestral</button>
+      <button type="button" aria-pressed="false" data-insight-period="semester">Semestral</button>
+      <button type="button" aria-pressed="false" data-insight-period="year">Anual</button>
+    </div>
+    <label class="insight-month">Mês de referência <input id="report-month" type="month" aria-label="Mês de referência"></label>
+    <button type="button" class="insight-primary" id="report-refresh">Consultar</button>
+  </div>
+  <p role="status" id="report-status" class="insight-status">Selecione o período para consultar.</p>
+  <div id="report-content" class="insight-content"></div>
+</section>
+<style>
+body[data-pg=analise] .top,body[data-pg=relatorios] .top{display:none!important}
+.insight-page{min-width:0;gap:18px!important}
+.insight-heading{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap}
+.insight-heading h1{font-size:clamp(25px,3.4vw,36px);letter-spacing:-.045em;line-height:1.14;margin:0 0 5px}
+.insight-heading p,.insight-note,.insight-status{color:var(--mut);font-size:13px;line-height:1.6}
+.insight-status{margin:0}.insight-status:empty{display:none}
+.insight-content{display:grid;gap:16px;min-width:0}
+.insight-primary,.insight-secondary{font-size:13px;font-weight:650;border-radius:10px;padding:11px 15px;border:1px solid var(--line2);white-space:nowrap;cursor:pointer}
+.insight-primary{background:var(--blue);color:var(--ink,#16130c);border-color:transparent}
+.insight-secondary{background:var(--card);color:var(--txt)}
+.insight-primary:disabled,.insight-secondary:disabled{opacity:.5;cursor:wait}
+.insight-panel{padding:22px!important;min-width:0}.insight-panel>h2{font-size:17px;letter-spacing:-.025em;margin:0 0 12px}.insight-panel h3{font-size:14px;line-height:1.35;margin:0 0 6px}
+.insight-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.insight-duo{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.insight-metric{padding:18px!important;display:grid;align-content:start;gap:8px}
+.insight-metric .insight-value{font-size:clamp(19px,2.4vw,27px);letter-spacing:-.045em;font-variant-numeric:tabular-nums;font-weight:750;line-height:1.2;overflow-wrap:anywhere}
+.insight-metric .insight-label{font-size:12px;color:var(--mut);line-height:1.4}.insight-positive{color:var(--green)}.insight-negative{color:var(--red)}
+.insight-hero{display:grid;grid-template-columns:minmax(220px,.9fr) minmax(0,1.5fr);gap:22px;align-items:center;background:linear-gradient(130deg,var(--card),var(--card2,var(--soft)))!important;border-color:var(--line2)!important}
+.insight-scorebox{display:grid;place-items:center;gap:9px;text-align:center;border-right:1px solid var(--line);padding:12px 14px 12px 0}
+.insight-ring{--progress:0%;width:158px;height:158px;border-radius:50%;display:grid;place-items:center;background:conic-gradient(var(--blue) var(--progress),var(--line2) var(--progress));position:relative;isolation:isolate}
+.insight-ring:before{content:'';position:absolute;inset:9px;border-radius:50%;background:var(--card);z-index:-1}
+.insight-ring strong{display:block;font-size:43px;font-weight:750;letter-spacing:-.055em;line-height:1.1}.insight-ring small{font-size:13px;color:var(--mut)}
+.insight-tag{font-size:11px;color:var(--mut);padding:5px 9px;border:1px solid var(--line2);border-radius:99px;display:inline-block;align-self:start}
+.insight-components{display:grid;gap:12px}.insight-component{display:grid;gap:4px}.insight-component>div:first-child{display:flex;justify-content:space-between;gap:10px;font-size:13px;line-height:1.4}
+.insight-small{color:var(--mut);font-size:11px;line-height:1.5}.insight-track{height:6px;background:var(--line2);border-radius:999px;overflow:hidden}.insight-track i{display:block;height:100%;border-radius:999px;background:var(--blue)}
+.insight-line{padding:11px 0;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px 12px;border-bottom:1px solid var(--line);font-size:13px;line-height:1.4}.insight-line:last-child{border-bottom:0}.insight-line .insight-name{overflow-wrap:anywhere}.insight-line strong{text-align:right;white-space:nowrap}.insight-line .insight-track{grid-column:1/-1}
+.insight-feedback{display:grid;gap:10px}.insight-feedback-item{border:1px solid var(--line);background:var(--card2,var(--soft));padding:14px;border-radius:12px;display:flex;gap:12px;align-items:flex-start}
+.insight-feedback-icon{width:30px;height:30px;display:grid;place-items:center;border-radius:9px;flex:none;background:var(--bsoft);color:var(--blue);font-size:13px;font-weight:bold}
+.insight-feedback-item p{font-size:13px;color:var(--mut);line-height:1.55;margin:0}.insight-feedback-item .insight-value{display:block;font-variant-numeric:tabular-nums;font-size:17px;font-weight:700;margin-bottom:4px}
+.insight-toolbar{display:flex;gap:12px;align-items:end;flex-wrap:wrap;padding:15px!important}
+.insight-segments{display:flex;gap:4px;flex-wrap:wrap;border-radius:11px;border:1px solid var(--line);padding:3px;background:var(--soft)}
+.insight-segments button{background:transparent;color:var(--mut);font-weight:650;font-size:12px;border:0;border-radius:8px;padding:9px 12px;cursor:pointer}
+.insight-segments button.on{color:var(--ink,#16130c);background:var(--blue)}
+.insight-month{display:grid;gap:4px;color:var(--mut);font-size:11px;margin-left:auto}
+.insight-month input{background:var(--card);color:var(--txt);border:1px solid var(--line2);border-radius:8px;padding:9px 12px;font:inherit;font-size:13px}
+.insight-report-title{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}.insight-report-title h2{font-size:21px;letter-spacing:-.035em;margin:0 0 3px}
+.insight-timeline{display:grid;gap:12px;margin-top:14px}
+.insight-timeline-row{display:grid;grid-template-columns:65px minmax(0,1fr) minmax(75px,auto);gap:10px;align-items:center;font-size:12px}
+.insight-timeline-bars{display:grid;gap:4px}.insight-timeline-track{background:var(--line);border-radius:999px;height:8px;overflow:hidden}
+.insight-timeline-fill{height:100%;display:block;border-radius:999px;background:var(--blue)}.insight-timeline-fill.is-income{background:var(--green)}
+.insight-timeline-numbers{display:grid;gap:3px;text-align:right;color:var(--mut);font-size:11px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.insight-legend{display:flex;gap:14px;flex-wrap:wrap;color:var(--mut);font-size:11px}
+.insight-legend span:before{content:'';display:inline-block;width:9px;height:9px;background:var(--blue);border-radius:2px;margin-right:5px}.insight-legend .income:before{background:var(--green)}
+.insight-method{font-size:12px;color:var(--mut);line-height:1.65;padding-left:17px;margin:0}.insight-method li+li{margin-top:5px}
+.insight-warning{border-left:3px solid var(--blue);padding:8px 12px;background:var(--bsoft);border-radius:0 8px 8px 0;line-height:1.55;font-size:13px;color:var(--txt)}
+.insight-value{font-variant-numeric:tabular-nums}
+body.ocultar .insight-value,body.ocultar .insight-sensitive{filter:blur(7px);user-select:none}
+.insight-data-table{border-collapse:collapse;width:100%;font-size:12px;line-height:1.4}.insight-data-table th,.insight-data-table td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line)}.insight-data-table th{color:var(--mut);font-weight:600}.insight-data-table td:not(:first-child){text-align:right}.insight-scroll{overflow-x:auto}
+@media(max-width:1000px){.insight-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.insight-hero{grid-template-columns:minmax(170px,.8fr) minmax(0,1.2fr)}}
+@media(max-width:650px){.insight-hero,.insight-duo{grid-template-columns:minmax(0,1fr)}.insight-scorebox{padding:0 0 15px;border-right:0;border-bottom:1px solid var(--line)}.insight-panel{padding:16px!important}.insight-metric{padding:14px!important}.insight-month{margin-left:0}.insight-toolbar{align-items:center}.insight-segments{width:100%}.insight-segments button{flex:1}.insight-timeline-row{grid-template-columns:52px minmax(0,1fr) minmax(73px,auto);gap:7px}}
+@media(max-width:400px){.insight-grid{grid-template-columns:minmax(0,1fr)}.insight-segments button{padding:8px 7px}.insight-heading button{width:100%}.insight-month{flex:1;min-width:0}.insight-month input{min-width:0}}
+@media print{
+ body[data-pg=relatorios]{background:#fff!important;color:#111!important;--card:#fff;--card2:#fff;--soft:#eee;--txt:#111;--mut:#444;--line:#ccc;--line2:#bbb;--blue:#8a621e;--green:#2f8050;--blue2:#8a621e}
+ body[data-pg=relatorios] .side,body[data-pg=relatorios] .top,body[data-pg=relatorios] .insight-no-print,body[data-pg=relatorios] .insight-status,body[data-pg=relatorios] main>*:not([data-page=relatorios]),body[data-pg=relatorios] .toast{display:none!important}
+ body[data-pg=relatorios] .win,body[data-pg=relatorios] .shell,body[data-pg=relatorios] main{display:block!important;width:100%!important;max-width:none!important;height:auto!important;overflow:visible!important;padding:0!important;margin:0!important}
+ body[data-pg=relatorios] .insight-panel,body[data-pg=relatorios] .insight-metric{break-inside:avoid;box-shadow:none!important}
+ body[data-pg=relatorios] .insight-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+ body[data-pg=relatorios] .insight-duo{grid-template-columns:minmax(0,1fr)}
+ body[data-pg=relatorios] .insight-timeline-track,body[data-pg=relatorios] .insight-timeline-fill{print-color-adjust:exact}
+}
+</style>

@@ -189,6 +189,81 @@ def _valid_status(status):
         out['items'].append(row)
     return out
 
+
+ENTRY_KINDS = {'income','external','internal','investment','refund','unknown'}
+BILL_STATES = {'ok','partial','stale'}
+
+def _valid_entries(entries):
+    if not isinstance(entries,list) or len(entries)>300000:
+        raise ValueError('Lista de entradas inválida')
+    result=[]; seen=set()
+    for entry in entries:
+        if not isinstance(entry,dict):
+            raise ValueError('Entrada inválida')
+        eid=_id(entry.get('id'),'ID da entrada')
+        if eid in seen:
+            raise ValueError('Entrada duplicada')
+        seen.add(eid)
+        kind=entry.get('kind')
+        if not isinstance(kind,str) or kind not in ENTRY_KINDS or entry.get('status')!='POSTED' or entry.get('currency')!='BRL':
+            raise ValueError('Tipo de entrada inválido')
+        amount=money_cents(entry.get('amount'),nonnegative=True)
+        if amount<=0:
+            raise ValueError('Entrada deve ser positiva')
+        result.append({'id':eid,'banco':_text(entry.get('banco'),'Banco'),
+                       'date':_day(entry.get('date'),'Data da entrada'),'desc':_text(entry.get('desc'),'Descrição da entrada',500),
+                       'amount':amount/100,'kind':kind,'currency':'BRL','status':'POSTED',
+                       'sourceItemId':_id(entry.get('sourceItemId'),'sourceItemId'),
+                       'sourceAccountId':_id(entry.get('sourceAccountId'),'sourceAccountId')})
+    return result
+
+
+def _valid_bills(bills):
+    if not isinstance(bills,list) or len(bills)>30000:
+        raise ValueError('Lista de faturas inválida')
+    result=[]; seen=set()
+    for bill in bills:
+        if not isinstance(bill,dict):
+            raise ValueError('Fatura inválida')
+        bid=_id(bill.get('id'),'ID da fatura')
+        if bid in seen:
+            raise ValueError('Fatura duplicada')
+        seen.add(bid)
+        due=_day(bill.get('dueDate'),'Vencimento da fatura')
+        month=_month(bill.get('month'))
+        state=bill.get('state')
+        if due[:7]!=month or not isinstance(state,str) or state not in BILL_STATES or bill.get('currency')!='BRL':
+            raise ValueError('Dados oficiais de fatura inválidos')
+        cents={k:None if bill.get(k) is None else money_cents(bill[k],nonnegative=k!='total')
+               for k in ('total','paid','open')}
+        expected = max(0,cents['total']-cents['paid']) if cents['total'] is not None and cents['paid'] is not None else None
+        if cents['open']!=expected or (state=='ok' and expected is None):
+            raise ValueError('Valor em aberto não conciliado')
+        result.append({'id':bid,'banco':_text(bill.get('banco'),'Banco'),
+                       'sourceItemId':_id(bill.get('sourceItemId'),'sourceItemId'),
+                       'sourceAccountId':_id(bill.get('sourceAccountId'),'sourceAccountId'),
+                       'dueDate':due,'month':month,'currency':'BRL','state':state,
+                       'updatedAt':_timestamp(bill.get('updatedAt'),'Atualização da fatura'),
+                       **{k:None if v is None else v/100 for k,v in cents.items()}})
+    return result
+
+
+def _valid_entries_coverage(data):
+    if not isinstance(data,dict) or data.get('state') not in ('ok','partial'):
+        raise ValueError('Cobertura de entradas inválida')
+    start=None if data.get('from') is None else _day(data.get('from'),'Início observado')
+    end=_day(data.get('to'),'Fim consultado')
+    if (start and start>end) or (data['state']=='ok' and not start):
+        raise ValueError('Período inválido')
+    result={'state':data['state'],'from':start,'to':end,
+            'updatedAt':_timestamp(data.get('updatedAt'),'Atualização de entradas')}
+    if 'requestedFrom' in data:
+        requested=_day(data['requestedFrom'],'Início solicitado')
+        if requested>end:
+            raise ValueError('Janela consultada inválida')
+        result['requestedFrom']=requested
+    return result
+
 def validate_payload(payload: dict[str, Any]):
     """Valida e devolve cópia saneada, preservando somente o contrato público."""
     if not isinstance(payload,dict) or not isinstance(payload.get('txs'),list):
@@ -269,6 +344,15 @@ def validate_payload(payload: dict[str, Any]):
     if 'wealth' in payload:
         from wealth import validate_wealth
         out['wealth'] = validate_wealth(payload['wealth'])
+    if 'entries' in payload:
+        out['entries'] = _valid_entries(payload['entries'])
+    if 'bills' in payload:
+        out['bills'] = _valid_bills(payload['bills'])
+    if 'entriesCoverage' in payload:
+        out['entriesCoverage'] = _valid_entries_coverage(payload['entriesCoverage'])
+    if 'crypto' in payload:
+        from crypto_watch import validate_settings
+        out['crypto'] = validate_settings(payload['crypto'])
     return out
 
 def _setting(con,key,value):
@@ -296,6 +380,11 @@ def _write_payload(con, payload, *, preserve_rules=False):
         _setting(con,'wealth',json.dumps(payload['wealth'],ensure_ascii=False,allow_nan=False))
     elif not preserve_rules:
         con.execute("DELETE FROM settings WHERE key='wealth'")
+    for section in ('entries','bills','entriesCoverage','crypto'):
+        if section in payload:
+            _setting(con,section,json.dumps(payload[section],ensure_ascii=False,allow_nan=False))
+        elif not preserve_rules:
+            con.execute('DELETE FROM settings WHERE key=?',(section,))
     _setting(con,'updated_at',payload.get('atualizado',''))
     _setting(con,'warning',payload.get('aviso',''))
     _setting(con,'demo',json.dumps(payload.get('exemplo',False)))
@@ -341,6 +430,8 @@ def _export_payload(con):
     elif 'meta' in settings: out['meta']=money_cents(Decimal(settings['meta']),nonnegative=True)/100
     if 'sync_status' in settings: out['syncStatus']=json.loads(settings['sync_status'])
     if 'wealth' in settings: out['wealth']=json.loads(settings['wealth'])
+    for section in ('entries','bills','entriesCoverage','crypto'):
+        if section in settings: out[section]=json.loads(settings[section])
     return out
 
 def export_payload(path: Path = DB_PATH):
