@@ -1116,15 +1116,17 @@ function alertKey(a){
 function isAlertRead(a){return (PLUGGY.readAlerts||[]).includes(alertKey(a))}
 function renderAlerts(){
   const A=buildAlerts();const ord={bad:0,warn:1,good:2,info:3,tip:4};A.sort((a,b)=>Number(isAlertRead(a))-Number(isAlertRead(b))||ord[a.t]-ord[b.t]);
-  $('#bellN').textContent=A.filter(a=>!isAlertRead(a)).length||'';
-  const seta='<svg class="al-go" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>';
-  $('#c-alerts').innerHTML=`<div class="alerts">${A.map(a=>{const go=a.cat||a.sec,read=isAlertRead(a);return `<div class="al ${a.t}${go?' al-link':''}${read?' al-read':''}"${go?` data-algo="1" data-cat-go="${esc(a.cat||'')}" data-tx-go="${esc(a.tx||'')}" data-sec-go="${esc(a.sec||'')}"`:''}><i class="rg"></i><div><b>${a.h}</b><p>${a.p}</p><button type="button" class="btn-s al-read-btn" data-read-alert="${alertKey(a)}" aria-pressed="${read}">${read?'✓ Lido · desfazer':'Marcar como lido'}</button></div>${go?seta:''}</div>`}).join('')}</div>`;
+  const host=$('#c-alerts'),unread=A.filter(a=>!isAlertRead(a)).length;
+  const opened=new Set([...host.querySelectorAll('details[data-alert-key][open]')].map(d=>d.dataset.alertKey));
+  $('#bellN').textContent=unread||'';
+  host.innerHTML=`<div class="al-toolbar"><span>${unread} não lido${unread===1?'':'s'} · ${A.length-unread}/${A.length} lidos</span><div><button type="button" class="btn-s" data-alert-toggle="open">Expandir todos</button><button type="button" class="btn-s" data-alert-toggle="close">Recolher todos</button></div></div><div class="alerts">${A.map(a=>{const go=a.cat||a.sec,read=isAlertRead(a),key=alertKey(a);return `<details class="al ${a.t}${read?' al-read':''}" data-alert-key="${key}"${opened.has(key)?' open':''}><summary><i class="rg" aria-hidden="true"></i><b>${a.h}</b><span class="al-status">${read?'Lido':'Novo'}</span><span class="al-chevron" aria-hidden="true">⌄</span></summary><div class="al-body"><p>${a.p}</p><div class="al-actions"><button type="button" class="btn-s al-read-btn" data-read-alert="${key}">${read?'Marcar como não lido':'Marcar como lido'}</button>${go?`<button type="button" class="btn-s" data-algo="1" data-cat-go="${esc(a.cat||'')}" data-tx-go="${esc(a.tx||'')}" data-sec-go="${esc(a.sec||'')}">Ver lançamentos →</button>`:''}</div></div></details>`}).join('')||'<p class="al-empty">Nenhum aviso neste período.</p>'}</div>`;
+  host.querySelectorAll('[data-alert-toggle]').forEach(b=>b.addEventListener('click',()=>host.querySelectorAll('details[data-alert-key]').forEach(d=>{d.open=b.dataset.alertToggle==='open'})));
   try{renderAvHero()}catch(e){}
 }
 document.addEventListener('click',async e=>{
   const b=e.target.closest('[data-read-alert]');if(!b)return;e.stopImmediatePropagation();e.preventDefault();b.disabled=true;
   const id=b.dataset.readAlert,read=!(PLUGGY.readAlerts||[]).includes(id);
-  try{const r=await fetch('/api/alerts/read',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,read})});if(!r.ok)throw Error();PLUGGY.readAlerts=(await r.json()).readAlerts;renderAlerts()}catch{b.disabled=false;toast('Não foi possível salvar o aviso.')}
+  try{const r=await fetch('/api/alerts/read',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,read})});if(!r.ok)throw Error();PLUGGY.readAlerts=(await r.json()).readAlerts;renderAlerts();document.querySelector(`[data-read-alert="${id}"]`)?.focus({preventScroll:true})}catch{b.disabled=false;toast('Não foi possível salvar o aviso.')}
 },true);
 
 document.addEventListener('click',e=>{const a=e.target.closest('[data-algo]');if(!a)return;e.stopPropagation();
@@ -1338,5 +1340,11 @@ body.menu-mini .mini-bt svg{transform:rotate(180deg)}
 })();
 </script>
 <script>if("serviceWorker" in navigator && (location.hostname === "localhost" || location.hostname === "127.0.0.1" || location.protocol === "https:")){window.addEventListener("load",()=>navigator.serviceWorker.register("/sw.js").catch(()=>{}));}</script>
+
+
+<style>
+#c-alerts .al-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:12px 0;border-bottom:1px solid var(--line);color:var(--mut);font-size:12px}#c-alerts .al-toolbar>div,.al-actions{display:flex;gap:8px;flex-wrap:wrap}#c-alerts details.al{display:block;padding:0!important;align-self:start;opacity:1}#c-alerts details.al summary{list-style:none;cursor:pointer;display:grid;grid-template-columns:18px minmax(0,1fr) auto 16px;align-items:center;gap:10px;padding:14px 0;min-height:52px}#c-alerts details.al summary::-webkit-details-marker{display:none}#c-alerts details.al summary:focus-visible{outline:2px solid var(--blue);outline-offset:-2px;border-radius:6px}.al-status{color:var(--mut);font-size:11px;white-space:nowrap}.al:not(.al-read) .al-status{color:var(--blue)}.al-read summary b{color:var(--mut)}.al-chevron{font-size:19px;color:var(--mut);text-align:center;transition:transform .15s}.al[open] .al-chevron{transform:rotate(180deg)}#c-alerts .al-body{padding:0 0 14px 28px}#c-alerts .al-body p{white-space:normal;overflow:visible;line-height:1.5}.al-actions{margin-top:10px}.al-actions .al-read-btn{margin-top:0}.al-empty{padding:18px 0;color:var(--mut);font-size:13px}
+</style>
+
 </body>
 </html>

@@ -18,6 +18,33 @@
   function grouped(rows,key){const map=new Map();for(const r of rows){const k=key(r);const a=map.get(k)||[];a.push(r);map.set(k,a)}return [...map].map(([name,rs])=>({name,v:sum(rs)})).sort((a,b)=>b.v-a.v)}
   function metric(grid,name,v,c,extra){const card=E('section','card wealth-metric '+(extra||''));card.append(E('span','wealth-sub',name),E('strong','wealth-value',v===null?'Não informado':fmt(v,c)));grid.append(card)}
   function distribution(title,rows,key,c){const box=panel(title),values=grouped(rows,key),positive=values.reduce((s,g)=>s+Math.max(0,g.v),0);if(!values.length)box.append(E('p','wealth-note','Nenhuma posição com valor informado.'));for(const g of values){const row=E('div','wealth-line');row.append(E('span','',g.name+(positive>0&&g.v>=0?' · '+(g.v/positive*100).toLocaleString('pt-BR',{maximumFractionDigits:1})+'%':'')),value(g.v,c));if(positive>0&&g.v>=0){const tr=E('div','wealth-track'),fill=E('i','wealth-fill');fill.style.width=(g.v/positive*100)+'%';tr.append(fill);row.append(tr)}box.append(row)}return box}
+  // Cenário nominal constante: sem aportes, custos, impostos ou inflação.
+  function projectValue(initial,annual,years){return initial*Math.pow(1+annual/100,years)}
+  const projectionSettings=new Map();
+  function projection(rows,c){
+    const box=panel('Projeção de patrimônio');box.classList.add('wealth-project');
+    const eligible=rows.filter(r=>finite(r.balance)&&r.balance>0);
+    if(!eligible.length){box.append(E('p','wealth-note','Não há investimentos com saldo positivo informado nesta moeda para simular.'));return box}
+    const settings=projectionSettings.get(c)||{years:10,rate:8,id:'all'};projectionSettings.set(c,settings);
+    box.append(E('p','wealth-note','Simule o crescimento das posições com saldo positivo informado, nesta moeda, com juros compostos.'));
+    const controls=E('div','wealth-project-controls'),position=E('label','wealth-project-label','Posição'),select=E('select','wealth-project-input');
+    const all=E('option','','Todas as posições positivas');all.value='all';select.append(all);
+    eligible.forEach(r=>{const opt=E('option','',r.name+' · '+r.bank);opt.value='asset:'+r.id;select.append(opt)});
+    select.value=settings.id;if(!select.value){select.value='all';settings.id='all'}position.append(select);
+    const rateLabel=E('label','wealth-project-label','Retorno anual hipotético (%)'),rate=E('input','wealth-project-input');rate.type='number';rate.min='-99';rate.max='100';rate.step='0.1';rate.value=settings.rate;rateLabel.append(rate);
+    controls.append(position,rateLabel);box.append(controls);
+    const duration=E('label','wealth-project-duration'),durationHead=E('span','wealth-project-duration-head'),yearsLabel=E('strong','',''),slider=E('input','wealth-project-slider');durationHead.append(E('span','','Horizonte da projeção'),yearsLabel);slider.type='range';slider.min='0';slider.max='30';slider.step='1';slider.value=settings.years;duration.append(durationHead,slider);const ticks=E('div','wealth-project-ticks');for(const y of [0,5,10,15,20,25,30])ticks.append(E('span','',y+'a'));box.append(duration,ticks);
+    const result=E('div','wealth-project-result'),chart=E('div','wealth-project-chart'),assumptions=E('p','wealth-note','Taxa inicial ilustrativa de 8% ao ano, editável. Não usa rentabilidade passada como previsão. Valores nominais, sem aportes, retiradas, impostos, taxas ou inflação. Não é garantia de retorno.');box.append(result,chart,assumptions);
+    function update(){
+      settings.years=Number(slider.value);settings.id=select.value;yearsLabel.textContent=settings.years+(settings.years===1?' ano':' anos');
+      if(rate.value===''||!Number.isFinite(Number(rate.value))||Number(rate.value)<-99||Number(rate.value)>100){result.replaceChildren(E('p','wealth-note','Informe um retorno anual entre -99% e 100%.'));chart.replaceChildren();return}
+      settings.rate=Number(rate.value);const selected=settings.id==='all'?eligible:eligible.filter(r=>'asset:'+r.id===settings.id),initial=sum(selected),future=projectValue(initial,settings.rate,settings.years),gain=future-initial;
+      result.replaceChildren();for(const [label,n,cls] of [['Valor atual',initial,''],['Valor projetado',future,'wealth-project-future'],['Ganho / perda estimado',gain,gain>=0?'wealth-positive':'wealth-negative']]){const metric=E('div','wealth-project-metric');metric.append(E('span','wealth-state',label),colored(E('strong','wealth-value '+cls,fmt(n,c)),label==='Ganho / perda estimado'?n:0));result.append(metric)}
+      chart.replaceChildren();const milestones=[...new Set([0,...Array.from({length:5},(_,i)=>Math.round(settings.years*(i+1)/5))])],points=milestones.map(y=>({y,v:projectValue(initial,settings.rate,y)})),max=Math.max(...points.map(p=>p.v),1);
+      for(const p of points){const column=E('div','wealth-project-column'),track=E('div','wealth-project-bar-track'),bar=E('div','wealth-project-bar');bar.style.height=(p.v/max*100)+'%';track.append(bar);column.append(E('span','wealth-value wealth-project-chart-value',fmt(p.v,c)),track,E('span','wealth-state',p.y===0?'Hoje':p.y+'a'));chart.append(column)}
+    }
+    select.addEventListener('change',update);rate.addEventListener('input',update);slider.addEventListener('input',update);update();return box;
+  }
   function render(data){
     root.replaceChildren();message.textContent='';if(!data?.items?.length){const empty=panel('Seu patrimônio ainda não foi consultado');empty.classList.add('wealth-empty');empty.append(E('p','wealth-note','Clique em Atualizar patrimônio para consultar somente os bancos e investimentos autorizados no Pluggy Passport.'));root.append(empty);return}
     const items=data.items;const allRows={accounts:[],investments:[]};let duplicate=false,unspecified=false;const seen={accounts:new Set(),investments:new Set()};
@@ -27,7 +54,7 @@
     if(incomplete)root.append(E('p','wealth-note wealth-warning','Os totais são parciais ou incluem dados anteriores. Valores não informados e IDs duplicados não são somados.'));
     const currencies=[...new Set([...allRows.accounts,...allRows.investments].map(r=>r.currency))].sort((a,b)=>a==='BRL'?-1:b==='BRL'?1:a.localeCompare(b));
     if(!currencies.length){const empty=panel('Sem valores retornados');empty.append(E('p','wealth-note','Confira a cobertura de cada instituição. Não há valores suficientes para calcular o patrimônio.'));root.append(empty)}
-    for(const c of currencies){const a=allRows.accounts.filter(r=>r.currency===c),i=allRows.investments.filter(r=>r.currency===c);const completeA=items.every(x=>x.accounts.state==='ok'),completeI=items.every(x=>x.investments.state==='ok');const hasA=a.length>0||completeA,hasI=i.length>0||completeI;const grid=E('div','wealth-grid');root.append(E('h2','wealth-currency',c+(incomplete?' · valores conhecidos':'')));metric(grid,'Saldo bancário disponível',hasA?sum(a):null,c);metric(grid,'Investimentos · valor líquido',hasI?sum(i):null,c);metric(grid,'Patrimônio financeiro'+(incomplete?' parcial':''),hasA||hasI?sum(a)+sum(i):null,c,'wealth-total');root.append(grid);
+    for(const c of currencies){const a=allRows.accounts.filter(r=>r.currency===c),i=allRows.investments.filter(r=>r.currency===c);const completeA=items.every(x=>x.accounts.state==='ok'),completeI=items.every(x=>x.investments.state==='ok');const hasA=a.length>0||completeA,hasI=i.length>0||completeI;const grid=E('div','wealth-grid');root.append(E('h2','wealth-currency',c+(incomplete?' · valores conhecidos':'')));metric(grid,'Saldo bancário disponível',hasA?sum(a):null,c);metric(grid,'Investimentos · valor líquido',hasI?sum(i):null,c);metric(grid,'Patrimônio financeiro'+(incomplete?' parcial':''),hasA||hasI?sum(a)+sum(i):null,c,'wealth-total');root.append(grid);root.append(projection(i,c));
       const cols=E('div','wealth-duo');cols.append(distribution('Saldo disponível por banco',a,r=>r.bank,c),distribution('Investimentos por instituição',i,r=>r.bank,c),distribution('Investimentos por tipo de ativo',i,r=>type[r.type]||r.type,c));
       const income=panel('Desempenho das posições');
       const original=i.filter(r=>finite(r.original));

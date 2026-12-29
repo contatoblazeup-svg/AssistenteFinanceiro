@@ -150,13 +150,26 @@
     analysis.append(feedbackBox(d,'Oportunidades de economia e hábitos',v=>v.kind!=='investment'));
     wealthBox(d,analysis);analysis.append(feedbackBox(d,'Sugestões educacionais de diversificação',v=>v.kind==='investment'),note('Período dos gastos analisados: '+day(d.current.from)+' a '+day(d.current.to)+'. Consulte a aba Relatórios para alterar o período.'),method(d));
   }
+  const reportOpen=new Set();
+  function reportSection(panelNode){
+    const title=panelNode.querySelector('h2'),key=title.textContent,details=el('details','card report-collapse'),summary=el('summary','report-summary');
+    summary.append(el('span','',key),el('span','report-chevron','⌄'));title.remove();panelNode.classList.remove('card');details.dataset.reportSection=key;details.open=reportOpen.has(key);details.append(summary,panelNode);
+    details.addEventListener('toggle',()=>{if(!details.isConnected||printingReport)return;if(details.open)reportOpen.add(key);else reportOpen.delete(key)});return details;
+  }
+  let printingReport=false,printStates=[];
+  function preparePrint(){if(printingReport)return;printingReport=true;printStates=[...reports.querySelectorAll('details[data-report-section]')].map(n=>[n,n.open]);for(const [n] of printStates)n.open=true}
+  function restorePrint(){if(!printingReport)return;for(const [n,wasOpen] of printStates)n.open=wasOpen;printingReport=false;printStates=[]}
+  window.addEventListener('beforeprint',preparePrint);window.addEventListener('afterprint',restorePrint);
   function renderReport(d){
     reports.replaceChildren();
     const h=el('section','card insight-panel insight-report-title'),head=el('div');
     head.append(el('h2','',periodName(d)+' · '+day(d.current.from)+' a '+day(d.current.to)),note('Consulta em '+day(d.asOf)));h.append(head,el('span','insight-tag',d.complete?'Período encerrado':'Período em andamento'));
     reports.append(h,coverage(d),flowCards(d));
-    if(d.current.pendingCount){const n=panel('Lançamentos pendentes');n.append(line('Despesas positivas ainda pendentes',money(d.current.pending),null,d.current.pendingCount+' lançamentos · excluídos das despesas líquidas'));reports.append(n)}
-    reports.append(timeline(d),compareTable(d),spending(d),entryBreakdown(d),feedbackBox(d,'Feedback do período',v=>v.kind!=='investment'),method(d));
+    const sections=[];
+    if(d.current.pendingCount){const n=panel('Lançamentos pendentes');n.append(line('Despesas positivas ainda pendentes',money(d.current.pending),null,d.current.pendingCount+' lançamentos · excluídos das despesas líquidas'));sections.push(n)}
+    sections.push(timeline(d),compareTable(d),...spending(d).children,entryBreakdown(d),feedbackBox(d,'Feedback do período',v=>v.kind!=='investment'),method(d));
+    const tools=el('div','report-tools insight-no-print');tools.append(el('span','','Detalhes do relatório'));for(const [label,open] of [['Expandir todos',true],['Recolher todos',false]]){const button=el('button','insight-secondary',label);button.type='button';button.addEventListener('click',()=>reports.querySelectorAll('details[data-report-section]').forEach(n=>{n.open=open;if(open)reportOpen.add(n.dataset.reportSection);else reportOpen.delete(n.dataset.reportSection)}));tools.append(button)}
+    reports.append(tools,...sections.map(reportSection));
     monthInput.value=d.selectedMonth;
     monthInput.max=d.asOf.slice(0,7);
     printBtn.disabled=false;
@@ -181,7 +194,7 @@
   }
   analysisBtn.addEventListener('click',refreshAnalysis);reportBtn.addEventListener('click',refreshReport);
   document.querySelectorAll('[data-insight-period]').forEach(b=>b.addEventListener('click',()=>{selected=b.dataset.insightPeriod;document.querySelectorAll('[data-insight-period]').forEach(x=>{x.classList.toggle('on',x===b);x.setAttribute('aria-pressed',String(x===b))});refreshReport()}));
-  monthInput.addEventListener('change',()=>{explicitMonth=!!monthInput.value;refreshReport()});printBtn.addEventListener('click',()=>window.print());
+  monthInput.addEventListener('change',()=>{explicitMonth=!!monthInput.value;refreshReport()});printBtn.addEventListener('click',()=>{preparePrint();try{window.print()}finally{restorePrint()}});
   window.addEventListener('af-data',()=>{fetchedAnalysis=false;fetchedReports=false;show()});
   new MutationObserver(show).observe(document.body,{attributes:true,attributeFilter:['data-pg']});
   show();
