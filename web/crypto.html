@@ -131,4 +131,16 @@ body.ocultar .cw-value{filter:blur(7px);user-select:none}
 @media(max-width:650px){.cw-fold-tools{justify-content:flex-end}.cw-fold-tools .cw-button{flex:0 1 auto;min-height:36px}.cw-fold>summary.cw-fold-head{padding:12px 14px;min-height:54px}.cw-fold-label strong{font-size:15px}.cw-fold-label>.cw-note{font-size:11px}.cw-fold-body{padding:12px 14px 14px}.ca-period-row #ca-period{width:100%}.cw-fold-body .cw-note{overflow-wrap:anywhere}}
 @media(prefers-reduced-motion:reduce){.cw-fold-chevron{transition:none}}
 
+/* Health Factor: compact, accessible indicator with truthful coverage. */
+.cw-aave-summary{justify-content:flex-start!important}
+.cw-hf{display:grid;gap:7px;padding-bottom:12px;margin-bottom:4px;border-bottom:1px solid var(--cw-line)}
+.cw-hf-head,.cw-hf-value{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.cw-hf-value strong{font-size:clamp(23px,2.6vw,31px)!important}
+.cw-hf-critical{color:#ff8795!important}.cw-hf-high{color:#ffb176!important}.cw-hf-watch{color:#f5d574!important}.cw-hf-low{color:#65e2b4!important}
+.cw-hf-pill{font-size:11px;font-weight:650;white-space:nowrap;border:1px solid currentColor;border-radius:99px;padding:3px 8px}
+.cw-hf-bar{height:8px;position:relative;margin:2px 5px 0;background:linear-gradient(90deg,#ef4444 0%,#ef4444 14.2857%,#f97316 14.2857%,#f97316 42.857%,#eab308 42.857%,#eab308 71.4286%,#10b981 71.4286%,#10b981 100%);border-radius:99px}
+.cw-hf-marker{position:absolute;top:50%;width:13px;height:13px;background:white;border:2px solid #1d263a;border-radius:50%;transform:translate(-50%,-50%);box-shadow:0 0 0 1px white}
+.cw-hf-ticks{position:relative;height:14px;margin:0 5px;color:var(--cw-muted);font-size:10px}.cw-hf-ticks span{position:absolute;transform:translateX(-50%)}.cw-hf-ticks span:last-child{transform:translateX(-100%)}
+.cw-hf small{line-height:1.4;overflow-wrap:anywhere}
+@media(max-width:650px){.cwatch .cw-aave-summary{grid-column:1/-1}.cw-hf-value strong{font-size:25px!important}}
 </style>

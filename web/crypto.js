@@ -41,7 +41,21 @@
     const defiRows=(snapshot?.watchers||[]).flatMap(x=>x.aave?.markets||[]);const dv=knownSum(defiRows,'netWorthUsd');
     metric(root,'Carteira manual',pv.total,'USD',h.length?pv.n+' de '+h.length+' posições com preço em USD':'Sem posições manuais');
     metric(root,'Saldos on-chain',wv.total,'USD',settings.wallets.length?wv.n+' de '+settings.wallets.length+' carteiras com valor; veja cobertura':'Nenhuma carteira cadastrada');
-    metric(root,'Aave V3 · patrimônio líquido',dv.total,'USD',dv.n?dv.n+' mercados com valor informado; não somado à carteira':'Nenhum mercado com valor informado');
+    const aaveResults=(snapshot?.watchers||[]).map(x=>x.aave).filter(a=>a&&a.state!=='disabled');
+    const active=settings.wallets.filter(w=>w.aave);
+    const factors=aaveResults.flatMap(a=>(a.markets||[]).filter(m=>finite(m.healthFactor)).map(m=>({...m,wallet:active.find(w=>w.address===a.address)}))).sort((a,b)=>a.healthFactor-b.healthFactor);
+    const worst=factors[0],hf=worst?.healthFactor,covered=active.length>0&&active.every(w=>aaveResults.some(a=>a.address===w.address&&a.state==='ok'));
+    const card=E('section','card cw-metric cw-aave-summary'),health=E('div','cw-hf'),head=E('div','cw-hf-head');
+    head.append(E('span','cw-note','Health Factor · Aave V3'));
+    if(finite(hf)){
+      const tier=hf<1?['critical','Liquidação possível']:hf<1.5?['high','Risco elevado']:hf<2?['watch','Atenção']:['low','Risco menor'];
+      const valueRow=E('div','cw-hf-value');valueRow.append(E('strong','cw-value cw-hf-'+tier[0],hf.toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:3})),E('span','cw-hf-pill cw-hf-'+tier[0],tier[1]));health.append(head,valueRow);
+      const bar=E('div','cw-hf-bar cw-value'),marker=E('i','cw-hf-marker');marker.style.left=(Math.min(2.5,Math.max(.75,hf))-.75)/1.75*100+'%';bar.append(marker);bar.setAttribute('role','img');bar.setAttribute('aria-label','Fator '+qty(hf)+'; '+tier[1]);health.append(bar);
+      const ticks=E('div','cw-hf-ticks');for(const [n,t] of [[1,'1,0'],[1.5,'1,5'],[2,'2,0'],[2.5,'2,5+']]){const tick=E('span','',t);tick.style.left=(n-.75)/1.75*100+'%';ticks.append(tick)}health.append(ticks);
+      const breached=factors.some(m=>finite(m.wallet?.healthThreshold)&&m.healthFactor<m.wallet.healthThreshold);
+      health.append(E('small','cw-note',worst.chain+' · '+worst.market+' · menor fator informado'+(!covered?' · cobertura parcial':'')+(breached?' · alerta configurado atingido':'')));
+    }else{health.append(head,E('strong','cw-value','—'),E('small','cw-note',active.length?'Sem fator numérico disponível; pode não haver dívida ativa ou consulta completa.':'Nenhuma carteira Aave configurada.'))}
+    card.append(health,E('span','cw-note','Aave V3 · patrimônio líquido'),E('strong','cw-value',fmt(dv.total,'USD')),E('p','cw-note',dv.n?dv.n+' mercados com valor informado; não somado à carteira':'Nenhum mercado com valor informado'));root.append(card);
   }
   function renderPrices(){const root=$('cw-prices');root.replaceChildren();const map=prices(),ids=[...new Set([...list.map(x=>x[0]),...settings.holdings.map(h=>h.id)])];
     for(const id of ids){const p=map.get(id),a=asset(id,p),box=E('article','cw-quote'),top=E('div','cw-quote-head'),name=E('div','cw-quote-name');name.append(E('b','',a.symbol),E('small','',a.name));const mark=E('span','cw-mark',a.symbol.slice(0,6).toUpperCase());mark.dataset.coin=id;top.append(mark,name);
@@ -52,7 +66,7 @@
   function renderHoldings(){const root=$('cw-holdings'),alloc=$('cw-allocation');root.replaceChildren();alloc.replaceChildren();const rows=portfolio();
     if(!rows.length){empty(root,'Sua carteira está vazia. Adicione as posições que deseja acompanhar.');empty(alloc,'A alocação aparece após salvar posições e atualizar as cotações.');return}
     const known=knownSum(rows,'usd');
-    root.classList.toggle('ca-holding-list',rows.length>12);for(const r of rows){const row=E('div','cw-row'),title=rowTitle(r.symbol,qty(r.quantity)+' unidades');title.lastChild.classList.add('cw-value');const actions=E('div','ca-holding-actions');actions.append(button('Editar',()=>{const f=$('cw-holding-form');f.closest('details').open=true;$('cw-coin').value=r.id;$('cw-qty').value=String(r.quantity);$('cw-cost').value=finite(r.costUsd)?String(r.costUsd):'';f.scrollIntoView({block:'nearest'});$('cw-cost').focus()}),button('Remover',()=>save({...settings,holdings:settings.holdings.filter(h=>h.id!==r.id)})));row.append(title,value(r.usd,'USD'),actions);root.append(row)}
+    root.classList.toggle('ca-holding-list',rows.length>12);for(const r of rows){const row=E('div','cw-row'),title=rowTitle(r.symbol,qty(r.quantity)+' unidades');title.lastChild.classList.add('cw-value');if(finite(r.costUsd)){title.append(E('small','cw-value','Preço médio: '+fmt(r.costUsd/r.quantity)+' · Custo: '+fmt(r.costUsd)));if(finite(r.usd)){const pnl=r.usd-r.costUsd;title.append(E('small','cw-value '+(pnl<0?'cw-neg':'cw-pos'),'P/L: '+fmt(pnl)+(r.costUsd>0?' ('+pct(pnl/r.costUsd*100)+')':'')))}}const actions=E('div','ca-holding-actions');actions.append(button('Editar',()=>{const f=$('cw-holding-form');f.closest('details').open=true;$('cw-coin').value=r.id;$('cw-qty').value=String(r.quantity);$('cw-cost').value=finite(r.costUsd)?String(r.costUsd):'';f.scrollIntoView({block:'nearest'});$('cw-cost').focus()}),button('Remover',()=>save({...settings,holdings:settings.holdings.filter(h=>h.id!==r.id)})));row.append(title,value(r.usd,'USD'),actions);root.append(row)}
     if(!finite(known.total)||known.total<=0){empty(alloc,'Não há preços em USD suficientes para calcular a distribuição.');return}
     const ring=E('div','cw-ring cw-value'),inner=E('div','cw-ring-inner'),segments=[];let start=0;
     inner.append(E('strong','',String(known.n)),E('small','','ativos'));ring.append(inner);
