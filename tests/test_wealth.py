@@ -1,6 +1,8 @@
 import unittest,tempfile,os
 from pathlib import Path
 from copy import deepcopy
+from datetime import datetime, timezone, timedelta
+from pluggy_client import PluggyClient, PluggyError
 from unittest.mock import patch
 import wealth,storage,cloud
 import test_cloud
@@ -34,6 +36,58 @@ class WealthTests(unittest.TestCase):
         data=wealth.refresh(Fake(),{'i'});payload={'txs':[],'contas':[],'wealth':data}
         with tempfile.TemporaryDirectory() as td:
             db=Path(td)/'test.db';storage.import_payload(payload,db);self.assertEqual(storage.export_payload(db)['wealth'],data);storage.set_budget(500,db);self.assertEqual(storage.export_payload(db)['wealth'],data)
+    def test_balance_capital_estimate_and_profit_precedence(self):
+        inv=wealth.investment({'id':'a','balance':125,'currencyCode':'BRL','amountOriginal':100})
+        self.assertEqual(wealth.position_performance(inv),(25,'estimated'))
+        inv['profit']=0
+        self.assertEqual(wealth.position_performance(inv),(0,'reported'))
+        inv['profit']=None;inv['status']='TOTAL_WITHDRAWAL'
+        self.assertEqual(wealth.position_performance(inv),(None,None))
+        inv['status']='ACTIVE';inv['original']=None
+        self.assertEqual(wealth.position_performance(inv),(None,None))
+    def test_interest_distributions_separate_from_redemptions(self):
+        f=Fake()
+        f.investment_transactions=lambda id,st,en:[{'id':'int','type':'INTEREST','date':en,'amount':30,'netAmount':20,'movementType':'DEBIT'},{'id':'sell','type':'SELL','date':en,'amount':400,'netAmount':400},{'id':'am','type':'AMORTIZATION','date':en,'amount':100}]
+        now=datetime(2026,12,29,tzinfo=timezone.utc)
+        d=wealth.refresh(f,{'i'},now=now)
+        r=d['items'][0]['investments']['rows'][0]
+        self.assertEqual(r['distributions']['gross'],30);self.assertEqual(r['distributions']['net'],20)
+        self.assertEqual(r['distributions']['count'],1);self.assertEqual(r['profit'],42)
+        self.assertEqual(r['performance'],42);self.assertEqual(r['performanceSource'],'reported')
+        def fail(*args): raise ValueError()
+        f.investment_transactions=fail
+        stale=wealth.refresh(f,{'i'},d,now=now+timedelta(days=1))['items'][0]['investments']['rows'][0]
+        self.assertEqual(stale['distributions']['state'],'stale')
+        self.assertEqual(stale['distributions']['lastSuccessAt'],r['distributions']['lastSuccessAt'])
+        self.assertEqual(stale['distributions']['gross'],30);self.assertEqual(stale['balance'],1000)
+    def test_missing_interest_net_not_invented(self):
+        f=Fake()
+        f.investment_transactions=lambda id,st,en:[{'id':'one','type':'INTEREST','date':en,'amount':12},{'id':'two','type':'INTEREST','date':en,'amount':5, 'netAmount':4}]
+        d=wealth.refresh(f,{'i'})['items'][0]['investments']['rows'][0]['distributions']
+        self.assertEqual(d['gross'],17);self.assertIsNone(d['net'])
+    def test_distribution_queries_bounded_and_rotate(self):
+        f=Fake();f.investments=lambda i:[{'id':f'asset-{n}','balance':100,'currencyCode':'BRL'} for n in range(7)]
+        ids=[]
+        f.investment_transactions=lambda id,st,en:ids.append(id) or []
+        now=datetime(2026,12,29,tzinfo=timezone.utc)
+        d=wealth.refresh(f,{'i'},now=now)
+        self.assertEqual(len(ids),3)
+        self.assertIsNone(d['items'][0]['investments']['rows'][0]['distributions']['gross'])
+        wealth.refresh(f,{'i'},d,now=now+timedelta(days=1))
+        self.assertEqual(len(ids),6);self.assertEqual(len(set(ids)),6)
+    def test_interest_endpoint_cursor_bound_and_parameters(self):
+        c=PluggyClient('a','b')
+        calls=[]
+        def request(method,path,**kwargs):
+            calls.append((method,path,kwargs))
+            return {'results':[{'id':str(len(calls))}],'next':'?after='+str(len(calls))}
+        c._request=request
+        with self.assertRaises(PluggyError):
+            c.investment_transactions('asset','2025-01-01','2025-12-31')
+        self.assertEqual(len(calls),2)
+        self.assertIn('/v2/investments/asset/transactions?',calls[0][1])
+        self.assertIn('dateFrom=2025-01-01',calls[0][1]);self.assertIn('dateTo=2025-12-31',calls[0][1])
+        self.assertEqual(calls[0][2]['retry_limit'],0)
     def test_duplicates_rejected(self):
         data=wealth.refresh(Fake(),{'i'});data['items'][0]['accounts']['rows']*=2
         with self.assertRaises(ValueError):wealth.validate_wealth(data)

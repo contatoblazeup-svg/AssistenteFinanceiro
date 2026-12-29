@@ -37,7 +37,9 @@ class InsightsTests(unittest.TestCase):
                       entry('e3','2026-11-03',300,'external'),entry('e4','2026-11-04',100,'refund'),
                       entry('e5','2026-11-05',200,'investment'),entry('e6','2026-11-06',50,'unknown')]
         d=build_insights(p,today=TODAY)['current']
-        self.assertEqual(d['received'],4150)
+        self.assertEqual(d['received'],2900)
+        self.assertEqual(d['entryKinds']['internal'],1000)
+        self.assertEqual(d['entryKinds']['unknown'],50)
         self.assertEqual(d['income'],2500)
         self.assertEqual(d['expense'],200)
         self.assertEqual(d['refunds'],100)
@@ -57,6 +59,21 @@ class InsightsTests(unittest.TestCase):
         self.assertIsNone(d['current']['received']);self.assertIsNone(d['current']['income']);self.assertIsNone(d['current']['margin'])
         self.assertIsNone(d['previous']['expense']);self.assertIsNone(d['changes']['expense'])
         self.assertIsNone(d['health']['score'])
+    def test_third_party_override_is_per_transaction_and_still_outflow(self):
+        p=payload();p['txs']=[expense('one','2026-11-03',100,desc='IFOOD'),expense('two','2026-11-04',50,desc='IFOOD')]
+        p['regras']={'ifood':'delivery'}
+        p['categoryOverrides']={'one':'terceiros'}
+        d=build_insights(p,today=TODAY)['current']
+        self.assertEqual(d['expense'],150)
+        self.assertEqual({c['category']:c['amount'] for c in d['categories']},{'terceiros':100,'delivery':50})
+    def test_manual_entry_overrides(self):
+        p=payload();p['entries']=[entry('e1','2026-11-01',100,'unknown'),entry('e2','2026-11-01',500,'external'),entry('e3','2026-11-02',200,'income')]
+        p['entryOverrides']={'e1':'income','e2':'internal','e3':'invalid'}
+        d=build_insights(p,today=TODAY)['current']
+        self.assertEqual(d['entryManualCount'],2)
+        self.assertEqual(d['received'],300)
+        self.assertEqual(d['income'],300)
+        self.assertEqual(d['entryKinds']['internal'],500)
     def test_partial_credit_observed(self):
         p=payload();p['entries']=[entry('x','2026-11-02',200,'income')];p['syncStatus']['state']='partial'
         p['txs']=[expense('t','2026-11-02',30)]
@@ -94,6 +111,45 @@ class InsightsTests(unittest.TestCase):
         self.assertEqual(d['status'],'provisional')
         p['exemplo']=True
         self.assertIsNone(build_insights(p,today=TODAY)['health']['score'])
+    def test_partial_section_valid_rows_remain_available(self):
+        p=payload();p['wealth']={'items':[{'name':'Banco A','accounts':sec([]),
+            'investments':sec([invest('a',120,original=100),invest('b',None)],state='partial')}]}
+        a=build_insights(p,today=TODAY)['wealth']['currencies']['BRL']
+        self.assertEqual(a['positionPerformance']['estimatedVariation'],20)
+        self.assertFalse(a['investmentsFresh'])
+    def test_estimated_variation_not_official_return(self):
+        p=payload();p['wealth']={'items':[{'name':'Banco A','accounts':sec([]),
+            'investments':sec([invest('a',110,original=100),invest('b',70,original=100),
+                               invest('c',400,original=300,profit=40),invest('d',200,original=None),
+                               invest('e',0,original=100,status='TOTAL_WITHDRAWAL')])}]}
+        a=build_insights(p,today=TODAY)['wealth']['currencies']['BRL']
+        self.assertEqual(a['sincePurchase']['profit'],40)
+        self.assertEqual(a['positionPerformance']['estimatedVariation'],-20)
+        self.assertEqual(a['positionPerformance']['variation'],20)
+        self.assertEqual(a['positionPerformance']['rate'],4)
+        self.assertEqual(a['positionPerformance']['positions'],3)
+        self.assertIsNone(a['rates']['annualRate']['rate'])
+    def test_reserve_score_without_income_coverage(self):
+        p=payload();p['entriesCoverage']['state']='partial'
+        p['txs']=[expense('t11','2026-11-04',1000)]
+        p['wealth']={'items':[{'name':'Banco A','accounts':sec([{'id':'a','currency':'BRL','balance':3000}]),'investments':sec([])}]}
+        d=build_insights(p,today=TODAY)['health']
+        self.assertEqual(d['coveredWeight'],35);self.assertEqual(d['score'],50)
+        self.assertEqual(d['status'],'provisional');self.assertEqual(d['cashMonths'],3)
+        self.assertEqual(d['observedExpenseMonths'],1);self.assertEqual(d['range'],{'min':17.5,'max':82.5})
+        p['wealth']['items'][0]['accounts']['state']='stale'
+        self.assertIsNone(build_insights(p,today=TODAY)['health']['score'])
+    def test_distributions_coverage_and_no_double_count(self):
+        p=payload();p['wealth']={'items':[{'name':'Banco A','accounts':sec([]),
+            'investments':sec([invest('a',110,original=100,distributions={
+                'state':'ok','lastSuccessAt':'2026-12-29','gross':15,'net':10,'count':2}),
+                invest('b',70,original=100,distributions={'state':'stale','gross':70,'net':40,'count':3}),
+                invest('c',10,original=10)])}]}
+        a=build_insights(p,today=TODAY)['wealth']['currencies']['BRL']
+        self.assertEqual(a['positionPerformance']['variation'],-20)
+        self.assertEqual(a['distributions']['gross'],15)
+        self.assertEqual(a['distributions']['net'],10)
+        self.assertEqual(a['distributions']['observedPositions'],1)
     def test_discretionary_feedback_no_orders(self):
         p=payload();p['txs']=[expense('t','2026-11-01',100,desc='NETFLIX'),expense('x','2026-11-02',200,desc='IFOOD')]
         d=build_insights(p,today=TODAY)

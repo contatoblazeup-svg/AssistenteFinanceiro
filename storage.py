@@ -16,7 +16,7 @@ DB_PATH = DATA_DIR / 'painel.sqlite3'
 # Limite defensivo: 10^14 centavos, representáveis exatamente em JS/SQLite.
 MAX_CENTS = 100_000_000_000_000
 CATEGORIES = {'mercado','compras','transporte','servicos','assinaturas','delivery',
-              'saude','viagem','alimentacao','lazer','educacao','tarifas','pix','outros'}
+              'saude','viagem','alimentacao','lazer','educacao','tarifas','pix','outros','terceiros'}
 SYNC_STATES = {'success', 'partial', 'failed'}
 
 SCHEMA = '''
@@ -215,6 +215,11 @@ def _valid_entries(entries):
                        'amount':amount/100,'kind':kind,'currency':'BRL','status':'POSTED',
                        'sourceItemId':_id(entry.get('sourceItemId'),'sourceItemId'),
                        'sourceAccountId':_id(entry.get('sourceAccountId'),'sourceAccountId')})
+        if 'method' in entry:
+            method=entry['method']
+            if not isinstance(method,str) or method not in {'pix','deposit','transfer','other'}:
+                raise ValueError('Meio de entrada inválido')
+            result[-1]['method']=method
     return result
 
 
@@ -353,6 +358,22 @@ def validate_payload(payload: dict[str, Any]):
     if 'crypto' in payload:
         from crypto_watch import validate_settings
         out['crypto'] = validate_settings(payload['crypto'])
+    if 'categoryOverrides' in payload:
+        overrides=payload['categoryOverrides']
+        if not isinstance(overrides,dict) or len(overrides)>30000: raise ValueError('Categorias individuais inválidas')
+        out['categoryOverrides']={_id(k,'ID de compra'):_category(v) for k,v in overrides.items()}
+    if 'entryOverrides' in payload:
+        overrides=payload['entryOverrides']
+        if not isinstance(overrides,dict) or len(overrides)>30000: raise ValueError('Classificações de entradas inválidas')
+        if any(not isinstance(v,str) or v not in ENTRY_KINDS for v in overrides.values()): raise ValueError('Classificação de entrada inválida')
+        out['entryOverrides']={_id(k,'ID da entrada'):v for k,v in overrides.items()}
+    if 'readAlerts' in payload:
+        alerts=payload['readAlerts']
+        if not isinstance(alerts,list) or len(alerts)>4000 or any(not isinstance(k,str) or not re.fullmatch(r'[0-9]{4}-[0-9]{2}:[a-f0-9]{16}',k) for k in alerts):
+            raise ValueError('Avisos lidos inválidos')
+        out['readAlerts']=list(dict.fromkeys(alerts))
+    if 'autoSyncAt' in payload:
+        out['autoSyncAt']=_timestamp(payload['autoSyncAt'],'Última tentativa automática')
     return out
 
 def _setting(con,key,value):
@@ -380,7 +401,7 @@ def _write_payload(con, payload, *, preserve_rules=False):
         _setting(con,'wealth',json.dumps(payload['wealth'],ensure_ascii=False,allow_nan=False))
     elif not preserve_rules:
         con.execute("DELETE FROM settings WHERE key='wealth'")
-    for section in ('entries','bills','entriesCoverage','crypto'):
+    for section in ('entries','bills','entriesCoverage','crypto','categoryOverrides','entryOverrides','readAlerts','autoSyncAt'):
         if section in payload:
             _setting(con,section,json.dumps(payload[section],ensure_ascii=False,allow_nan=False))
         elif not preserve_rules:
@@ -430,7 +451,7 @@ def _export_payload(con):
     elif 'meta' in settings: out['meta']=money_cents(Decimal(settings['meta']),nonnegative=True)/100
     if 'sync_status' in settings: out['syncStatus']=json.loads(settings['sync_status'])
     if 'wealth' in settings: out['wealth']=json.loads(settings['wealth'])
-    for section in ('entries','bills','entriesCoverage','crypto'):
+    for section in ('entries','bills','entriesCoverage','crypto','categoryOverrides','entryOverrides','readAlerts','autoSyncAt'):
         if section in settings: out[section]=json.loads(settings[section])
     return out
 

@@ -1,10 +1,16 @@
 <section class="page" data-page="crypto" aria-label="Criptoativos">
  <div class="cwatch">
-  <header class="cw-head"><div><h1>Criptoativos</h1><p>Mercado, carteira e posições DeFi em um só lugar.</p></div><div class="cw-actions"><button type="button" id="cw-hide" class="cw-button">Ocultar valores</button><button type="button" id="cw-refresh" class="cw-button cw-primary">Atualizar cotações e carteiras</button></div></header>
-  <p role="status" aria-live="polite" id="cw-status" class="cw-note">Use Atualizar para consultar as integrações.</p>
+  <header class="cw-head">
+   <div><h1>Cripto</h1><p>Mercado e patrimônio digital em USD.</p></div>
+   <div class="cw-actions"><button type="button" id="cw-hide" class="cw-button">Ocultar valores</button><button type="button" id="cw-refresh" class="cw-button cw-primary">Atualizar agora</button></div>
+  </header>
+  <div class="cw-statusbar"><span id="cw-live-dot" class="cw-dot"></span><p role="status" aria-live="polite" id="cw-status" class="cw-note">Aguardando cotação.</p></div>
+  <nav class="cw-tabs" aria-label="Seções de cripto"><button type="button" class="cw-tab on" data-cw-tab="market" aria-pressed="true">Mercado & carteira</button><button type="button" class="cw-tab" data-cw-tab="wallet" aria-pressed="false">Wallet & DeFi</button><button type="button" class="cw-tab" data-cw-tab="alerts" aria-pressed="false">Alertas <span id="cw-alert-count" hidden></span></button></nav>
+  <section id="cw-alert-banner" hidden class="cw-alert-banner" role="status"></section>
   <section class="cw-grid" id="cw-summary" aria-label="Resumo cripto"></section>
+  <div class="cw-view" data-cw-view="market">
   <section class="card cw-panel">
-   <div class="cw-subhead"><div><h2>Radar de mercado</h2><p>Preços em reais e dólares · variação em reais nas últimas 24h</p></div><span class="cw-source">CoinGecko</span></div>
+   <div class="cw-subhead"><div><h2>Radar de mercado</h2><p>USD · variação nas últimas 24h · consulta periódica</p></div><a class="cw-source" target="_blank" rel="noopener noreferrer" href="https://www.coingecko.com/">Dados CoinGecko</a></div>
    <div id="cw-prices" class="cw-quotes"></div>
   </section>
   <div class="cw-duo">
@@ -25,15 +31,18 @@
     </details>
    </section>
    <section class="card cw-panel">
-    <div class="cw-subhead"><div><h2>Alocação da carteira</h2><p>Participação calculada só sobre posições manuais com preço disponível.</p></div></div>
+    <div class="cw-subhead"><div><h2>Alocação da carteira</h2><p>Ativos manuais com preço conhecido.</p></div></div>
     <div id="cw-allocation"></div>
    </section>
   </div>
+  </div>
+  <div class="cw-view" data-cw-view="wallet" hidden>
   <section class="card cw-panel">
    <div class="cw-subhead"><div><h2>Wallet watcher</h2><p>Saldos on-chain por endereço público e rede selecionada.</p></div><span class="cw-source">Somente leitura</span></div>
+   <div class="cw-options"><div><strong>Monitorar automaticamente</strong><p class="cw-note">Consulta das carteiras e da Aave a cada 5 min, com esta aba aberta. Os endereços públicos são enviados aos provedores.</p></div><label class="cw-switch"><input type="checkbox" id="cw-auto-watch" aria-label="Monitorar carteiras automaticamente"><span></span></label></div>
    <div id="cw-wallets"></div>
    <details class="cw-settings"><summary>Adicionar carteira pública</summary>
-    <p class="cw-note">Somente endereços públicos. Nunca informe seed, chave privada ou senha. Ao atualizar, os endereços e as redes escolhidos são enviados ao CoinGecko (plano Analyst ou superior para saldos) e, se selecionado, à Aave.</p>
+    <p class="cw-note">Somente endereços públicos. Nunca informe seed, chave privada ou senha. Ao atualizar ou ativar o acompanhamento automático, os endereços e as redes escolhidos são consultados na Alchemy (plano gratuito) ou no CoinGecko Pro e, se selecionado, na Aave.</p>
     <form id="cw-wallet-form" class="cw-form cw-wallet-form">
       <label>Nome<input id="cw-wallet-label" required maxlength="50" placeholder="Carteira principal"></label>
       <label>Endereço público<input id="cw-wallet-address" required maxlength="44" autocomplete="off" spellcheck="false" placeholder="0x… ou endereço Solana"></label>
@@ -47,7 +56,17 @@
    <div class="cw-subhead"><div><h2>Aave V3 · DeFi</h2><p>Ofertas, empréstimos, taxas anuais e fator de saúde por mercado.</p></div><span class="cw-source">Monitoramento</span></div>
    <div id="cw-defi"></div>
   </section>
-  <p class="cw-note cw-disclaimer">Os totais da carteira manual, saldos on-chain e DeFi são apresentados separadamente para não contar os mesmos ativos duas vezes. Cotações e APYs variam, não representam retorno futuro. Fator de saúde abaixo de 1 indica possibilidade de liquidação na Aave; nenhum índice é garantia de segurança. Nenhuma operação é executada neste painel.</p>
+  </div>
+  <div class="cw-view" data-cw-view="alerts" hidden>
+   <section class="card cw-panel">
+    <div class="cw-subhead"><div><h2>Saúde das carteiras</h2><p>Alertas configuráveis por carteira Aave V3.</p></div></div>
+    <div id="cw-health-rules"></div>
+    <div class="cw-options"><div><strong>Notificações do navegador</strong><p class="cw-note">Se permitido, avisa ao detectar um novo limite atingido enquanto a aba Cripto está visível.</p></div><button class="cw-button" type="button" id="cw-notify">Permitir</button></div>
+    <h3 class="cw-smallhead">Alertas detectados</h3><div aria-live="polite" id="cw-alerts"></div>
+    <p class="cw-note">Não há monitoramento em segundo plano com o painel fechado. Não use estes avisos como única proteção contra liquidação.</p>
+   </section>
+  </div>
+  <p class="cw-note cw-disclaimer">Carteira manual, saldos on-chain e DeFi não são somados para evitar dupla contagem. Cotações automáticas ocorrem a cada 2 min com limite de uso local, não são tick a tick. Cotações e APYs variam, não representam retorno futuro. Fator de saúde abaixo de 1 indica possibilidade de liquidação na Aave; nenhum índice é garantia de segurança. Nenhuma operação é executada neste painel.</p>
  </div>
 </section>
 <style>
@@ -83,4 +102,13 @@ body.ocultar .cw-value{filter:blur(7px);user-select:none}
 @media(max-width:900px){.cw-duo{grid-template-columns:1fr}.cw-quotes{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:570px){.cw-grid{grid-template-columns:1fr}.cw-quotes{grid-template-columns:1fr 1fr}.cw-panel,.cw-metric{padding:15px!important}.cw-quote{padding:10px}.cw-mark{width:29px;height:29px;flex-basis:29px;font-size:10px}.cw-quote-name b{font-size:12px}.cw-quote-name small{font-size:10px}.cw-actions{width:100%}.cw-actions button{flex:1}.cw-quotes .cw-quote-price{font-size:14px}.cw-form .cw-button{width:100%}}
 @media(max-width:360px){.cw-quotes{grid-template-columns:1fr}}
+
+/* Identidade visual própria: superfície azul-marinho e violeta, componentes compactos. */
+.cwatch{--cw-bg:#101523;--cw-card:#141a2c;--cw-card2:#1a2238;--cw-line:#2b3652;--cw-text:#f0f2ff;--cw-muted:#aeb9d0;--cw-accent:#a399ff;--cw-green:#71ddba;--cw-red:#ff9da7;--card:var(--cw-card);--soft:var(--cw-card2);--line:var(--cw-line);--line2:#394764;--mut:var(--cw-muted);--blue:var(--cw-accent);--green:var(--cw-green);--pink:var(--cw-red);color:var(--cw-text);background:radial-gradient(100% 44% at 10% 0%,#24214b 0%,transparent 75%),var(--cw-bg);border:1px solid var(--cw-line);border-radius:22px;padding:24px;gap:18px}
+.cwatch [hidden]{display:none!important}.cw-head h1{font-size:clamp(27px,3vw,37px);font-weight:730}.cw-head p{margin-top:5px}.cw-primary{background:#7668eb;color:white;border-color:#9186ff}.cw-button{border-radius:12px}.cw-statusbar{display:flex;align-items:center;gap:9px;padding:0 1px}.cw-dot{width:8px;height:8px;flex:0 0 8px;background:#9aacca;border-radius:50%;box-shadow:0 0 0 4px #9aacca18}.cw-dot.ok{background:var(--cw-green);box-shadow:0 0 0 4px #71ddba25}.cw-dot.warn{background:#ffc478;box-shadow:0 0 0 4px #ffc47825}
+.cw-tabs{display:flex;gap:5px;padding:5px;background:#0e1422;border:1px solid var(--cw-line);border-radius:13px;width:fit-content;max-width:100%;overflow-x:auto}.cw-tab{padding:9px 13px;border:0;border-radius:9px;white-space:nowrap;background:transparent;color:var(--cw-muted);font-size:13px;cursor:pointer;font-weight:600}.cw-tab.on{background:#30305a;color:white}.cw-tab span{display:inline-flex;justify-content:center;min-width:18px;border-radius:50px;background:#63374d;color:#ffb7c3;padding:1px 5px;margin-left:3px}.cw-view{display:grid;gap:14px;min-width:0}.cwatch .card{background:var(--cw-card);border:1px solid var(--cw-line);border-radius:15px;box-shadow:none;color:var(--cw-text)}.cw-grid{gap:11px}.cwatch .cw-metric{min-height:118px;justify-content:space-between}.cwatch .cw-metric:first-child{background:radial-gradient(100% 160% at 100% 0%,#4d4789 0%,#252953 55%,#20213c 100%);border-color:#504e81}.cw-metric strong{line-height:1.22}.cw-metric .cw-note:last-child{font-size:12px}.cw-subhead h2{font-size:18px;letter-spacing:-.025em}.cw-source{display:inline-block;background:#1d2840;text-decoration:none;color:#c5ceeb;border-color:#354460}
+.cw-quotes{grid-template-columns:repeat(3,minmax(0,1fr));gap:0 18px}.cw-quote{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;align-items:center;background:transparent;border:0;border-bottom:1px solid var(--cw-line);border-radius:0;padding:14px 0}.cw-quote-head{grid-row:span 2;min-width:0}.cw-quote-price{text-align:right;font-size:15px}.cw-quote-foot{justify-content:flex-end;gap:5px}.cw-mark{background:#30395b;color:#ccd3ff;border:0;width:38px;height:38px;flex-basis:38px;border-radius:12px;font-size:10px;letter-spacing:-.025em}.cw-mark[data-coin=bitcoin]{background:#5d4227;color:#ffcf84}.cw-mark[data-coin=ethereum]{background:#30376a;color:#bdc8ff}.cw-mark[data-coin=solana]{background:#214b4c;color:#a4e4d6}.cw-mark[data-coin=binancecoin]{background:#594821;color:#ffe48a}.cw-mark[data-coin=chainlink]{background:#244477;color:#a0caff}.cw-mark[data-coin=aave]{background:#4b315d;color:#eac7ff}.cw-mark[data-coin=lido-dao]{background:#20495a;color:#a2ebff}
+.cw-quote small.cw-note{grid-column:1/-1;font-size:10px;text-align:right;color:#8998b4}.cw-remove{color:#bfc9e1;background:transparent}.cw-row{padding:12px 0}.cw-track{height:5px;border-radius:6px}.cw-ring{display:grid;place-items:center;width:135px;aspect-ratio:1;border-radius:50%;margin:4px auto 18px}.cw-ring-inner{width:105px;aspect-ratio:1;background:var(--cw-card);border-radius:50%;display:grid;place-content:center;text-align:center;gap:3px}.cw-ring-inner strong{font-size:18px;color:var(--cw-text)}.cw-ring-inner small{font-size:11px;color:var(--cw-muted)}.cw-alert-banner,.cw-alert-item{padding:13px 16px;background:#422f3d;border:1px solid #815360;border-radius:12px;color:#ffd6db;line-height:1.45}.cw-alert-banner button{margin-top:8px}.cw-alert-item{margin-bottom:9px}.cw-alert-item b{display:block;font-size:14px}.cw-alert-item p{font-size:12px;color:#f0c0c8}.cw-alert-critical{background:#542c38;border-color:#b05c6e}.cw-options{display:flex;align-items:center;gap:14px;justify-content:space-between;border:1px solid var(--cw-line);border-radius:12px;padding:13px;margin:0 0 16px}.cw-options strong{display:block;font-size:14px;margin-bottom:4px}.cw-switch{position:relative;width:46px;height:27px;flex:0 0 46px;display:block}.cw-switch input{position:absolute;width:100%;height:100%;inset:0;opacity:0;cursor:pointer;margin:0}.cw-switch span{display:block;height:100%;background:#3c4962;border-radius:50px;pointer-events:none;transition:background .2s}.cw-switch span:after{content:"";display:block;width:21px;height:21px;background:#eef1fb;border-radius:50%;position:absolute;top:3px;left:3px;transition:transform .2s}.cw-switch input:checked+span{background:#7869ef}.cw-switch input:checked+span:after{transform:translateX(19px)}.cw-switch input:focus-visible+span{outline:2px solid #b9b2ff;outline-offset:3px}.cw-smallhead{font-size:15px;margin:16px 0 10px}.cw-wallet-box{padding:0}.cw-defi-box{padding:14px}.cw-wallet-box>summary{list-style:none;cursor:pointer;padding:14px}.cw-wallet-box>summary::-webkit-details-marker{display:none}.cw-wallet-box>summary::after{content:"+";color:var(--cw-muted);float:right;font-weight:bold}.cw-wallet-box[open]>summary::after{content:"−"}.cw-wallet-body{padding:0 14px 14px}.cw-wallet-box div.cw-wallet-head{padding:0 0 10px}.cw-wallet-box .cw-wallet-body .cw-wallet-head{padding:0 0 8px}.cw-wallet-summary{display:inline-flex;gap:12px;align-items:center;justify-content:space-between;width:calc(100% - 20px)}.cw-wallet-summary b{font-size:14px;overflow-wrap:anywhere}.cw-wallet-summary strong{font-size:16px}.cw-rule{display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap;border-bottom:1px solid var(--cw-line);padding:12px 0}.cw-rule label{flex:1;min-width:110px;display:grid;gap:4px;font-size:12px;color:var(--cw-muted)}.cw-rule input{max-width:120px}.cw-rule-title{flex:1 1 100%;font-size:14px;color:var(--cw-text)}
+@media(max-width:1000px){.cw-quotes{grid-template-columns:repeat(2,minmax(0,1fr))}.cw-duo{grid-template-columns:1fr}}
+@media(max-width:650px){.cwatch{padding:15px;border-radius:17px;gap:14px}.cw-tabs{width:100%;box-sizing:border-box}.cw-tabs button{flex:1;font-size:12px;padding:8px 10px}.cw-grid{grid-template-columns:1fr 1fr}.cwatch .cw-metric:first-child{grid-column:1/-1}.cwatch .cw-metric{min-height:98px;padding:13px!important}.cw-metric strong{font-size:21px}.cw-quotes{grid-template-columns:1fr}.cw-quote{padding:10px 0}.cw-quote-price{font-size:15px}.cw-mark{width:35px;height:35px;flex-basis:35px}.cw-panel{padding:14px!important}.cw-options{padding:10px;gap:10px}.cw-wallet-summary{gap:9px}.cw-wallet-summary strong{font-size:14px}.cw-actions button{font-size:12px}}
 </style>

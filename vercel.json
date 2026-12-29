@@ -1,6 +1,15 @@
 {
   "framework": "flask",
   "functions": {
-    "app.py": {"maxDuration": 300, "includeFiles": "{web/**,data/demo.json}"}
-  }
+    "app.py": {
+      "maxDuration": 300,
+      "includeFiles": "{web/**,data/demo.json}"
+    }
+  },
+  "crons": [
+    {
+      "path": "/api/cron/sync",
+      "schedule": "0 10 * * *"
+    }
+  ]
 }

@@ -8,7 +8,7 @@ from pathlib import Path
 from contextlib import contextmanager
 
 from pluggy_client import PluggyClient, PluggyError
-from sync_engine import build_payload
+from sync_engine import build_payload, is_credit_card
 from storage import (export_payload, DB_PATH, ROOT, atomic_update_payload,
                      record_sync_failure, merchant_key, money_cents)
 from gerenciar_dados import backup_database as create_sqlite_backup
@@ -99,7 +99,11 @@ def merge_preserving_previous(fresh, previous, selected_ids, failed, incomplete_
     failed_ids={str(x[0]) for x in failed}
     complete=selected_ids-failed_ids-{str(x) for x in incomplete_ids}
     real_previous={} if previous.get('exemplo') else previous
-    old_txs=real_previous.get('txs',[])
+    excluded_card_accounts={tuple(pair) for pair in fresh.get('excludedCardAccounts',[]) if isinstance(pair,(list,tuple)) and len(pair)==2 and pair[0] in selected_ids-failed_ids}
+    excluded=lambda t:(t.get('sourceItemId'),t.get('sourceAccountId')) in excluded_card_accounts
+    # Migração de registros antigos classificados erroneamente como cartão
+    # quando o subtipo retornado agora comprova tratar-se de empréstimo.
+    old_txs=[t for t in real_previous.get('txs',[]) if not (t.get('origem')=='cartao' and excluded(t))]
     incoming=fresh.get('txs',[])
     incoming_ids={str(t.get('id')) for t in incoming}
     previous_ids={str(t.get('id')) for t in old_txs}
@@ -114,6 +118,14 @@ def merge_preserving_previous(fresh, previous, selected_ids, failed, incomplete_
     result=dict(fresh)
     result['txs']=_merge_transactions(incoming,preserved)
     result['contas']=_merge_accounts(fresh.get('contas',[]),real_previous.get('contas',[]))
+    fresh_by_bank={a['banco']:a for a in fresh.get('contas',[])}
+    excluded_items={pair[0] for pair in excluded_card_accounts}
+    for account in result['contas']:
+        fresh_account=fresh_by_bank.get(account['banco'])
+        source_ids=set(account.get('sourceItemIds',[]))
+        if fresh_account and source_ids and source_ids<=complete and source_ids & excluded_items:
+            account['cartao']=fresh_account.get('cartao',False)
+            if not account['cartao']: account['vencimento']=''
     if 'entries' in fresh or 'entries' in real_previous:
         new_entries={str(e['id']):dict(e) for e in fresh.get('entries',[])}
         invalidated={str(x) for x in fresh.get('invalidatedEntryIds',[])}
@@ -128,12 +140,16 @@ def merge_preserving_previous(fresh, previous, selected_ids, failed, incomplete_
                 if (updated.get('kind')=='unknown' and old.get('kind')=='internal' and
                         old.get('date')==updated.get('date') and old.get('amount')==updated.get('amount')):
                     updated['kind']='internal'
+                if old.get('method') and updated.get('method') in (None,'other') and old.get('date')==updated.get('date') and old.get('amount')==updated.get('amount'):
+                    updated['method']=old['method']
             elif key not in invalidated or old.get('sourceItemId') not in complete:
                 new_entries[key]=dict(old)
         result['entries']=list(new_entries.values())
     if 'bills' in fresh or 'bills' in real_previous:
         new_bills={str(b['id']):dict(b) for b in fresh.get('bills',[])}
         for old in real_previous.get('bills',[]):
+            if excluded(old):
+                continue
             key=str(old['id'])
             updated=new_bills.get(key)
             if updated is not None:
@@ -273,13 +289,27 @@ def sync_once(client, db_path=DB_PATH, *, wanted=None, now=None):
                     if aid in aids or aid in all_account_ids:
                         raise PluggyError('Conta duplicada na resposta.')
                     aids.add(aid)
-                    if str(account['type']).upper()=='CREDIT':
-                        local_bills[aid]=_rows(client.bills(aid),'faturas')
+                    if str(account['type']).upper()=='CREDIT' and not is_credit_card(account):
+                        continue
+                    if is_credit_card(account):
+                        # Nem todo conector fornece /bills. Uma falha neste
+                        # produto não deve esconder as entradas bancárias.
+                        try:
+                            local_bills[aid]=_rows(client.bills(aid),'faturas')
+                        except PluggyError:
+                            local_bills[aid]=[]
+                            incomplete.add(iid)
                         if not local_bills[aid] and any(b.get('sourceItemId')==iid and b.get('sourceAccountId')==aid for b in old_bills):
                             incomplete.add(iid)
-                    local_tx[aid]=_rows(client.transactions(aid,date_from),'transações')
+                    try:
+                        local_tx[aid]=_rows(client.transactions(aid,date_from),'transações')
+                    except PluggyError:
+                        incomplete.add(iid)
+                        continue
                     if not local_tx[aid] and any(t.get('sourceItemId')==iid and t.get('sourceAccountId') in (None,aid) for t in old_txs+old_entries):
                         incomplete.add(iid)
+                if not local_tx:
+                    raise PluggyError('Nenhuma lista de movimentações retornada por esta conexão.')
                 raw_count=sum(len(ts) for ts in local_tx.values())
                 if not raw_count and preliminary.get('exemplo'):
                     raise PluggyError('Nenhuma movimentação retornada; base demonstrativa preservada até obter registros reais.')
@@ -288,7 +318,7 @@ def sync_once(client, db_path=DB_PATH, *, wanted=None, now=None):
                 bills_by_account.update(local_bills)
                 tx_by_account.update(local_tx)
             except Exception as exc:
-                # Falha em uma conta invalida a coleta daquela conexão, e não só da conta.
+                # Falha de conexão ou ausência total de movimentações válidas preserva o histórico.
                 message=_short(str(exc),300) if isinstance(exc,PluggyError) else 'Falha ao consultar a conexão.'
                 failed.append((iid,name,message))
                 rows.append((iid,name,'failed',message))
@@ -355,7 +385,7 @@ def sync_once(client, db_path=DB_PATH, *, wanted=None, now=None):
             merged['aviso']='; '.join(dict.fromkeys(warning_messages))[:4000]
             merged['syncStatus']={'state':state,'updatedAt':finished,'message':message,
                                   'items':_status_rows(rows,previous,started,finished)}
-            for k in ('observedTxIds','suppressedTxIds','incompleteItemIds','failedItemIds','avisos','invalidatedEntryIds'):
+            for k in ('observedTxIds','suppressedTxIds','incompleteItemIds','failedItemIds','avisos','invalidatedEntryIds','excludedCardAccounts'):
                 merged.pop(k,None)
             return merged
 

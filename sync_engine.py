@@ -22,7 +22,8 @@ _PAYMENT_OPS = {
     'CARD_PAYMENT', 'CREDIT_CARD_BILL_PAYMENT', 'BILL_PAYMENT_CREDIT_CARD',
 }
 _TRANSFER_OPS = {'PIX', 'TED', 'DOC', 'TRANSFER', 'TRANSFERENCIA', 'BANK_TRANSFER',
-                 'INTERNAL_TRANSFER', 'TRANSFERENCIA_INTERNA'}
+                 'INTERNAL_TRANSFER', 'TRANSFERENCIA_INTERNA', 'TRANSFERENCIA_MESMA_TITULARIDADE',
+                 'SAME_OWNER_TRANSFER'}
 _INVESTMENT_OPS = {'INVESTMENT', 'INVESTMENT_APPLICATION', 'INVESTMENT_REDEMPTION',
                    'APLICACAO', 'RESGATE', 'APLICACAO_INVESTIMENTO', 'RESGATE_INVESTIMENTO'}
 _TARIFF_OPS = {'FEE', 'TARIFF', 'TARIFA', 'BANK_FEE', 'INTEREST', 'JUROS',
@@ -158,6 +159,66 @@ def _documents(tx):
     return _party_document(pd.get('payer')), _party_document(pd.get('receiver'))
 
 
+def is_credit_card(account):
+    # A Pluggy diferencia CREDIT_CARD de empréstimos no subtipo. Em
+    # conectores antigos sem subtype, preserve a compatibilidade de CREDIT.
+    return _code(account.get('type')) == 'CREDIT' and _code(account.get('subtype')) in ('', 'CREDIT_CARD')
+
+
+def _card_cents(tx, cents):
+    # A API atual documenta o tipo do ponto de vista do cliente; versões
+    # anteriores retornavam o sinal invertido para cartões. A direção tem
+    # precedência quando vem explícita; o painel usa despesa positiva.
+    direction = _code(tx.get('type'))
+    return abs(cents) if direction == 'DEBIT' else -abs(cents) if direction == 'CREDIT' else cents
+
+
+def _entry_method(tx):
+    op, method = _code(tx.get('operationType')), _code(_dict(tx.get('paymentData')).get('paymentMethod'))
+    desc = _norm(_description(tx) + ' ' + str(tx.get('descriptionRaw') or ''))
+    if 'PIX' in (op, method) or re.search(r'\bPIX\b', desc):
+        return 'pix'
+    if op in {'DEPOSIT','DEPOSITO','DEPOSITO_EM_DINHEIRO','DEPOSITO_EM_CHEQUE','CASH_DEPOSIT','CHECK_DEPOSIT'} or method in {'DEPOSIT','DEPOSITO','CASH_DEPOSIT','CHECK_DEPOSIT'} or re.search(r'\b(?:DEPOSITO|DEPOSIT)\b', desc):
+        return 'deposit'
+    if _is_transfer(tx):
+        return 'transfer'
+    return 'other'
+
+
+def _transfer_identity(tx, account):
+    # Compare CPF/CNPJ completos (não mascarados) e, como evidência
+    # conservadora de titularidade, igualdade exata do nome completo
+    # informado pelo provedor, nunca substring/fuzzy. Não persista nenhum.
+    pdoc, rdoc = _documents(tx)
+    pdoc = pdoc if pdoc and len(pdoc) in (11,14) else None
+    rdoc = rdoc if rdoc and len(rdoc) in (11,14) else None
+    owner_doc = _document(account.get('taxNumber'))
+    owner_doc = owner_doc if owner_doc and len(owner_doc) in (11,14) else None
+    owner_name = _norm(account.get('owner'))
+    payment = _dict(tx.get('paymentData'))
+    payer_name = _norm(_dict(payment.get('payer')).get('name'))
+    receiver_name = _norm(_dict(payment.get('receiver')).get('name'))
+    direction = _code(tx.get('type'))
+    source_party = pdoc if direction == 'CREDIT' else rdoc
+    account_party = rdoc if direction == 'CREDIT' else pdoc
+    source_name = payer_name if direction == 'CREDIT' else receiver_name
+    if owner_doc and account_party and owner_doc != account_party:
+        return None # dados de contraparte não correspondem à conta
+    if pdoc and pdoc == rdoc:
+        return 'internal'
+    if owner_doc and source_party:
+        return 'internal' if owner_doc == source_party else 'external'
+    if pdoc and rdoc and pdoc != rdoc:
+        return 'external'
+    op = _code(tx.get('operationType'))
+    if op in {'TRANSFERENCIA_MESMA_TITULARIDADE','SAME_OWNER_TRANSFER'} or re.search(r'\bMESMA TITULARIDADE\b', _norm(_description(tx))):
+        return 'internal'
+    if source_name and len(source_name.split()) >= 2 and (
+           source_name == owner_name or (payer_name and payer_name == receiver_name)):
+        return 'internal'
+    return None
+
+
 def _investment(tx):
     op = _code(tx.get('operationType'))
     s = _norm(_description(tx))
@@ -255,6 +316,8 @@ def _bill_indexes(raw_bills, txs):
         meta = _dict(tx.get('creditCardMetadata'))
         dt = _tx_date(tx)
         cents = _cents(tx.get('amount'))
+        if cents is not None:
+            cents = _card_cents(tx, cents)
         # Uma compra à vista, confirmada e positiva, pode ajudar a estimar
         # fechamento quando ocorreu razoavelmente perto do vencimento.
         if (dt and cents is not None and cents > 0 and not (total and total > 1)
@@ -310,6 +373,9 @@ def _card_month(tx, bills, account, *, closes=None, last_purchase=None, shift_in
     bill_id = _bill_id(tx)
     if bill_id and bill_id in bills:
         return _month(bills[bill_id])
+    forecast = _dict(tx.get('creditCardMetadata')).get('billForecastDate')
+    if isinstance(forecast, str) and re.fullmatch(r'\d{4}-(?:0[1-9]|1[0-2])', forecast):
+        return forecast
     dt = _tx_date(tx)
     if not dt:
         return None
@@ -377,14 +443,14 @@ def _make_transaction(row, month, origin, amount, desc, *, kind=None, category=N
 
 
 
-def _entry_kind(row, matched_by_transfer):
+def _entry_kind(row, matched_by_transfer, account):
     """Classifica entradas por evidência, não por uma suposição de renda."""
     tx = row['tx']
-    pdoc, rdoc = _documents(tx)
     op = _code(tx.get('operationType'))
     cat = _code(tx.get('category'))
     desc = _norm(_description(tx))
-    if pdoc and pdoc == rdoc or row['id'] in matched_by_transfer:
+    identity = _transfer_identity(tx, account)
+    if identity == 'internal' or row['id'] in matched_by_transfer:
         return 'internal'
     if _investment(tx):
         return 'investment'
@@ -400,7 +466,7 @@ def _entry_kind(row, matched_by_transfer):
             (not _is_transfer(tx) and re.match(
                 r'^(?:(?:CREDITO|PAGAMENTO|DEPOSITO) (?:DE |DO |DA )?)?(?:SALARIO|FOLHA DE PAGAMENTO|PRO LABORE|APOSENTADORIA|PENSAO|REMUNERACAO)\b', desc))):
         return 'income'
-    if _is_transfer(tx) and pdoc and rdoc and pdoc != rdoc:
+    if _entry_method(tx) in {'pix', 'deposit', 'transfer'} and identity == 'external':
         return 'external'
     return 'unknown'
 
@@ -467,6 +533,7 @@ def build_payload(items, accounts_by_item, bills_by_account, transactions_by_acc
     observed, suppressed, incomplete, failed, collisions = set(), set(), set(), set(), set()
     reliable = defaultdict(int)
     expected_accounts = set()
+    excluded_card_accounts = set()
 
     def warn(row, msg, *, invalid=False):
         payload['avisos'].append(f"{row['bank_name']}: {msg}")
@@ -500,6 +567,10 @@ def build_payload(items, accounts_by_item, bills_by_account, transactions_by_acc
                 continue
             typ = _code(account.get('type'))
             if typ not in {'CREDIT', 'BANK'}:
+                continue
+            if typ == 'CREDIT' and not is_credit_card(account):
+                if _valid_id(account.get('id')):
+                    excluded_card_accounts.add((iid, str(account['id'])))
                 continue
             expected_accounts.add(iid)
             if not _valid_id(account.get('id')):
@@ -548,6 +619,8 @@ def build_payload(items, accounts_by_item, bills_by_account, transactions_by_acc
                 if cents is None or not dt:
                     warn(ctx, 'lançamento sem valor ou data válida foi ignorado.', invalid=True)
                     continue
+                if typ == 'CREDIT':
+                    cents = _card_cents(tx, cents)
                 row = {**ctx, 'id': pid, 'date': dt, 'cents': cents, 'tx': tx,
                        'status': _code(tx.get('status') or 'POSTED')}
                 if pid in collisions:
@@ -610,7 +683,8 @@ def build_payload(items, accounts_by_item, bills_by_account, transactions_by_acc
         meta = _dict(tx.get('creditCardMetadata'))
         n, total = _installments(tx)
         desc = _description(tx)
-        estimated = _bill_id(tx) not in bills
+        forecast = meta.get('billForecastDate')
+        estimated = _bill_id(tx) not in bills and not (isinstance(forecast, str) and re.fullmatch(r'\d{4}-(?:0[1-9]|1[0-2])', forecast))
         shift = False
         if total and total > 1 and n > 1 and estimated:
             base = _norm(_INSTALLMENT_RE.sub('', desc))
@@ -664,7 +738,7 @@ def build_payload(items, accounts_by_item, bills_by_account, transactions_by_acc
             suppress(row)
             continue
         pdoc, rdoc = _documents(tx)
-        if _investment(tx) or (pdoc and pdoc == rdoc):
+        if _investment(tx) or (_is_transfer(tx) and _transfer_identity(tx, account_context[(row['iid'], row['aid'])]['account']) == 'internal') or (pdoc and pdoc == rdoc):
             suppress(row)
             continue
         outgoing.append(row)
@@ -678,13 +752,13 @@ def build_payload(items, accounts_by_item, bills_by_account, transactions_by_acc
         if row['status'] != 'POSTED' or not _is_transfer(tx) or _payment_candidate(tx):
             continue
         pdoc, rdoc = _documents(tx)
-        if pdoc and rdoc and pdoc != rdoc:
+        if (pdoc and rdoc and pdoc != rdoc) or _transfer_identity(tx, account_context[(row['iid'], row['aid'])]['account']) == 'external':
             continue
         for other in in_index[abs(row['cents'])]:
             if (row['iid'], row['aid']) == (other['iid'], other['aid']) or abs((row['date'] - other['date']).days) > 1:
                 continue
             opdoc, ordoc = _documents(other['tx'])
-            if opdoc and ordoc and opdoc != ordoc:
+            if (opdoc and ordoc and opdoc != ordoc) or _transfer_identity(other['tx'], account_context[(other['iid'], other['aid'])]['account']) == 'external':
                 continue
             if pdoc and opdoc and pdoc != opdoc or rdoc and ordoc and rdoc != ordoc:
                 continue
@@ -727,7 +801,8 @@ def build_payload(items, accounts_by_item, bills_by_account, transactions_by_acc
             continue
         payload['entries'].append({
             'id': row['id'], 'banco': row['bank'], 'date': row['date'].isoformat(),
-            'desc': _safe_desc(_description(tx)), 'amount': cents / 100, 'kind': _entry_kind(row, proven_in),
+            'desc': _safe_desc(_description(tx)), 'amount': cents / 100, 'kind': _entry_kind(row, proven_in, ctx['account']),
+            'method': _entry_method(tx),
             'status': 'POSTED', 'currency': 'BRL', 'sourceItemId': row['iid'], 'sourceAccountId': row['aid'],
         })
     bank_keys = {key for key, ctx in account_context.items() if ctx['typ'] == 'BANK'}
@@ -736,6 +811,7 @@ def build_payload(items, accounts_by_item, bills_by_account, transactions_by_acc
                                   'to': today.isoformat(), 'updatedAt': now.isoformat(timespec='seconds'),
                                   'state': 'ok' if observed_from and not entry_partial else 'partial'}
     payload['invalidatedEntryIds'] = sorted(invalidated_entries)
+    payload['excludedCardAccounts'] = sorted(excluded_card_accounts)
     bill_rows, bill_conflicts = {}, set()
     for ctx in account_context.values():
         if ctx['typ'] != 'CREDIT':

@@ -13,6 +13,7 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from storage import CATEGORIES, merchant_key, money_cents
+from wealth import position_performance
 
 BR = timezone(timedelta(hours=-3))
 PERIODS = {'month': 1, 'quarter': 3, 'semester': 6, 'year': 12}
@@ -20,7 +21,7 @@ NAMES = {'delivery':'Delivery','alimentacao':'Restaurantes & Café','mercado':'M
          'transporte':'Carro & Transporte','assinaturas':'Assinaturas & Apps','compras':'Compras',
          'saude':'Saúde & Bem-estar','lazer':'Lazer','viagem':'Viagem','educacao':'Educação',
          'servicos':'Contas & Serviços','tarifas':'Juros & Tarifas','pix':'Pix & Transferências',
-         'outros':'Outros'}
+         'terceiros':'Compras para terceiros','outros':'Outros'}
 # Mesmas palavras-chave e precedência da interface existente; não se infere renda.
 KEYWORDS = {
     'tarifas': 'iof|juros|anuidade|encargo|multa|tarifa|mora |rotativo|seguro fatura|protecao|cred pessoal|parcelamento de fatura|parc fatura',
@@ -63,7 +64,8 @@ def _finite(x):
     try: return _num(x) and abs(x)<float('inf')
     except OverflowError: return False
 
-def _category(tx,rules):
+def _category(tx,rules,overrides=None):
+    if (c:=(overrides or {}).get(str(tx.get('id')))) in CATEGORIES: return c
     if (c:=rules.get(merchant_key(tx['desc']))) in CATEGORIES: return c
     if tx.get('cat') in CATEGORIES: return tx['cat']
     if tx.get('tipo')=='Tarifa': return 'tarifas'
@@ -83,7 +85,7 @@ def _prepare(payload):
         day=_day(tx.get('date'))
         if not day: continue
         month=date.fromisoformat(tx['fatura']+'-01') if tx.get('origem')=='cartao' else _start(day)
-        records.append((month,day,tx,money_cents(tx['amount']),_category(tx,rules)))
+        records.append((month,day,tx,money_cents(tx['amount']),_category(tx,rules,payload.get('categoryOverrides'))))
     entries=[]
     for item in payload.get('entries',[]):
         d=_day(item.get('date'))
@@ -124,14 +126,18 @@ def _aggregate(payload,prepared,start,end):
     gross=sum(by_cat.values())
     expenses=sum(observed) if observed else None
     by_kind={k:0 for k in KINDS}
-    entry_count=0
+    entry_count=0;manual_count=0
+    overrides=payload.get('entryOverrides') or {}
     for d,entry,cents in entries:
         if start<=d<=end and cents>0:
-            k=entry.get('kind','unknown');by_kind[k if k in KINDS else 'unknown']+=cents
+            manual=overrides.get(str(entry.get('id')))
+            k=manual if manual in KINDS else entry.get('kind','unknown')
+            if manual in KINDS: manual_count+=1
+            by_kind[k if k in KINDS else 'unknown']+=cents
             entry_count+=1
     entry_covered=_coverage(payload,start,end)
     # Sem observações, cobertura histórica ou confirmação de entrada, não inventamos um zero.
-    received=sum(by_kind.values()) if entry_count or entry_covered else None
+    received=sum(by_kind[k] for k in ('income','external','refund')) if entry_count or entry_covered else None
     income=by_kind['income'] if received is not None else None
     external=by_kind['external'] if received is not None else None
     # Analytical margin, not actual cash balance; transfers, deposits and refund
@@ -148,7 +154,7 @@ def _aggregate(payload,prepared,start,end):
         'pending':_real(pending) if pending_count else None,'pendingCount':pending_count,
         'received':_real(received),'income':_real(income),'external':_real(external),
         'entryKinds':{k:_real(v) for k,v in by_kind.items()} if received is not None else None,
-        'entryCount':entry_count,'incomeCovered':entry_covered,'observedCount':len(observed),
+        'entryCount':entry_count,'entryManualCount':manual_count,'incomeCovered':entry_covered,'observedCount':len(observed),
         'entryState':'observed' if entry_covered else 'partial' if entry_count else 'unavailable',
         'margin':_real(margin), 'savingsRate':savings, 'positiveCount':sum(by_count.values()),
         'averageTicket':round(_real(gross)/sum(by_count.values()),2) if sum(by_count.values()) else None,
@@ -169,9 +175,9 @@ def _timestamp_day(value):
         return d.astimezone(BR).date() if d.tzinfo else d.date()
     except ValueError: return _day(value)
 
-def _fresh(sec,today):
+def _fresh(sec,today,*,allow_partial=False):
     d=_timestamp_day(sec.get('lastSuccessAt'))
-    return sec.get('state')=='ok' and d is not None and 0<=(today-d).days<=7
+    return sec.get('state') in ({'ok','partial'} if allow_partial else {'ok'}) and d is not None and 0<=(today-d).days<=7
 
 def _wealth(payload,today):
     items=payload.get('wealth',{}).get('items',[])
@@ -183,7 +189,7 @@ def _wealth(payload,today):
                 if r['id'] in seen[kind]:
                     duplicate=True;continue
                 seen[kind].add(r['id'])
-                dest.append((r,item['name'],_fresh(item[kind],today)))
+                dest.append((r,item['name'],_fresh(item[kind],today,allow_partial=True)))
     completeA=bool(items) and not duplicate and all(_fresh(i['accounts'],today) for i in items) and all(_finite(r.get('balance')) and r.get('currency') for r,_,_ in accounts)
     completeI=bool(items) and not duplicate and all(_fresh(i['investments'],today) for i in items) and all(_finite(r.get('balance')) and r.get('currency') for r,_,_ in invest)
     by_cur={}
@@ -203,6 +209,22 @@ def _wealth(payload,today):
                          'coverage':_pct(weights/total) if total else None,'positions':len(known),'totalPositions':len(p)}
         perf=[r for r,_,f in i if f and _finite(r.get('profit')) and _finite(r.get('original')) and r['original']>0]
         original=sum(money_cents(r['original']) for r in perf);profit=sum(money_cents(r['profit']) for r in perf)
+        # Official profit may be absent in Open Finance. The difference
+        # between current net balance and reported original cost is a
+        # position-level variation, not a time-weighted or realized return.
+        position_rows=[(r,*position_performance(r)) for r,_,f in i if f]
+        known_positions=[(r,value,source) for r,value,source in position_rows if
+                         _finite(value) and _finite(r.get('original')) and r['original']>0]
+        known_capital=sum(money_cents(r['original']) for r,_,_ in known_positions)
+        known_variation=sum(money_cents(v) for _,v,_ in known_positions)
+        # Report distributions separately, keeping NET and GROSS distinct.
+        dist=[r['distributions'] for r,_,fresh in i if fresh and
+              isinstance(r.get('distributions'),dict) and r['distributions'].get('state')=='ok' and
+              (st:=_timestamp_day(r['distributions'].get('lastSuccessAt'))) and 0<=(today-st).days<=7]
+        gross_dist=[money_cents(x['gross']) for x in dist if _finite(x.get('gross'))]
+        net_dist=[money_cents(x['net']) for x in dist if _finite(x.get('net'))]
+        reported=[money_cents(v) for _,v,source in position_rows if source=='reported' and _finite(v)]
+        estimated=[money_cents(v) for _,v,source in position_rows if source=='estimated' and _finite(v)]
         by_cur[cur]={'cash':_real(sum(money_cents(r['balance']) for r,_,_ in a)) if a or completeA else None,
                      'invested':_real(sum(money_cents(r['balance']) for r,_,_ in i)) if i or completeI else None,
                      'cashFresh':completeA,'investmentsFresh':completeI,
@@ -210,6 +232,18 @@ def _wealth(payload,today):
                                                     'profit':_real(profit) if perf else None,
                                                     'original':_real(original) if perf else None,
                                                     'positions':len(perf),'totalPositions':len(i)},
+                     'positionPerformance':{'rate':_pct(known_variation/known_capital) if known_capital else None,
+                                            'positions':len(known_positions),'totalPositions':len(i),
+                                            'estimatedPositions':sum(source=='estimated' for _,_,source in known_positions),
+                                            'original':_real(known_capital) if known_capital else None,
+                                            'variation':_real(known_variation) if known_positions else None,
+                                            'reportedProfit':_real(sum(reported)) if reported else None,
+                                            'estimatedVariation':_real(sum(estimated)) if estimated else None},
+                     'distributions':{'gross':_real(sum(gross_dist)) if gross_dist else None,
+                                      'net':_real(sum(net_dist)) if net_dist else None,
+                                      'observedPositions':len(dist),'totalPositions':len(i),
+                                      'grossPositions':len(gross_dist),'netPositions':len(net_dist),
+                                      'movements':sum(x.get('count',0) or 0 for x in dist)},
                      'types':[{'type':k,'amount':_real(v),'share':_pct(v/total)} for k,v in sorted(types.items(),key=lambda kv:-kv[1])] if total else [],
                      'institutions':[{'name':k,'amount':_real(v),'share':_pct(v/total)} for k,v in sorted(banks.items(),key=lambda kv:-kv[1])] if total else [],
                      'largestInstitutionShare':_pct(max(banks.values())/total) if total and banks else None}
@@ -223,7 +257,8 @@ def _score(payload,prepared,wealth,today):
     # Requiring observed activity in each month means a missing historical
     # period cannot be silently treated as a zero expense month.
     monthly=[_aggregate(payload,prepared,_add(start,n),_end(_add(start,n))) for n in range(3)]
-    usable=agg['incomeCovered'] and all(m['observedCount']>0 for m in monthly)
+    observed_months=[m for m in monthly if m['observedCount']>0 and _finite(m['expense'])]
+    usable=agg['incomeCovered'] and len(observed_months)==3
     brl=wealth['currencies'].get('BRL',{})
     cards=payload.get('bills',[])
     known_bills=[b for b in cards if b.get('currency','BRL')=='BRL' and (d:=_day(b.get('dueDate'))) and start<=d<=today]
@@ -238,20 +273,32 @@ def _score(payload,prepared,wealth,today):
     rate=agg['savingsRate']
     add('margin','Renda e despesas',40,(rate/20) if usable and rate is not None else None,
         'Margem registrada: 0 pontos se negativa/zero; teto com 20% da renda confirmada. Entradas de origem incerta não contam.')
-    expense=agg['expense']
-    months=(max(0,brl['cash'])/(expense/3)) if usable and expense is not None and expense>0 and brl.get('cashFresh') and _finite(brl.get('cash')) else None
+    # Reserve does not depend on income classification. Use only completed
+    # months with confirmed expenses. Missing months are never zeroes.
+    expense_months=[m for m in observed_months if m['expense']>0]
+    avg_expense=sum(m['expense'] for m in expense_months)/len(expense_months) if expense_months else None
+    months=max(0,brl['cash'])/avg_expense if (avg_expense and brl.get('cashFresh')
+        and _finite(brl.get('cash')) and payload.get('syncStatus',{}).get('state') in {'success','partial'}) else None
     add('cash','Reserva em caixa',35,months/6 if months is not None else None,
-        'Referência ilustrativa de seis meses de despesas médias. Considera apenas o caixa conhecido em reais (BRL), não garantia de liquidez total.')
+        f'Referência ilustrativa de seis meses de despesas médias observadas ({len(expense_months)} de 3 meses). Não exige renda classificada; se faltarem contas, a reserva pode estar superestimada. Considera caixa conhecido em reais, não liquidez total.')
     add('bills','Faturas vencidas',15,1 if overdue==0 else 0 if overdue is not None else None,
         '15 pontos sem valor vencido nas faturas conhecidas e recentes; zero se há valor em aberto vencido.')
     share=brl.get('largestInstitutionShare')
     add('diversification','Concentração institucional',10,(100-share)/50 if share is not None and brl.get('investmentsFresh') else None,
         'Referência ilustrativa: perde pontos a partir de 50% em uma instituição. Não mede risco dos ativos.')
     available=sum(v['weight'] for v in components if v['points'] is not None)
-    # Do not produce deceptively precise scores from only diversification/bills.
-    score=round(sum(v['points'] for v in components if v['points'] is not None)/available*100) if available>=75 and not payload.get('exemplo') else None
+    # At least one core indicator (margin/reserve) is indispensable.
+    # Partial observations show a range across the missing weights, not a
+    # falsely precise complete score. We also expose the normalized estimate.
+    earned=sum(v['points'] for v in components if v['points'] is not None)
+    core=any(v['points'] is not None for v in components[:2])
+    score=round(earned/available*100) if available>=35 and core and not payload.get('exemplo') else None
+    provisional=(available<100 or len(expense_months)<3 or payload.get('syncStatus',{}).get('state')!='success')
     return {'score':score,'coveredWeight':available,'components':components,'from':start.isoformat(),'to':end.isoformat(),
-            'cashMonths':round(months,1) if months is not None else None,'overdue':_real(overdue),'status':'available' if score is not None and available==100 else 'provisional' if score is not None else 'insufficient'}
+            'cashMonths':round(months,1) if months is not None else None,'overdue':_real(overdue),
+            'observedExpenseMonths':len(expense_months),
+            'range':{'min':round(earned,1),'max':round(earned+100-available,1)} if score is not None else None,
+            'status':'available' if score is not None and not provisional else 'provisional' if score is not None else 'insufficient'}
 
 def _feedback(period,previous,wealth):
     items=[]
@@ -315,9 +362,9 @@ def build_insights(payload,month=None,period='month',*,today=None):
             'syncState':payload.get('syncStatus',{}).get('state'),'methodology':[
                 'Cartão pelo mês de vencimento da fatura; conta pela data do lançamento. Não é extrato de fluxo de caixa bancário.',
                 'Despesas líquidas = despesas POSTED menos estornos registrados. Pendências aparecem separadamente.',
-                'Entradas recebidas incluem transferências, resgates e estornos; não são renda. Renda confirmada usa somente entradas classificadas como income.',
+                'Entradas confirmadas incluem renda, recebimentos externos e estornos. Transferências próprias, movimentações de investimento e créditos sem titularidade confirmada ficam separados; somente renda confirmada entra no cálculo de margem. Classificações explícitas do usuário têm prioridade para os respectivos lançamentos.',
                 'Saldo analítico = renda confirmada menos despesas líquidas, quando há janela observada suficiente. Não corresponde ao saldo bancário.',
-                'Rentabilidade média informada é ponderada pelo saldo atual das posições com taxa de desempenho explícita e consulta recente. Não é retorno histórico consolidado nem projeção; taxas contratadas não contam.',
-                'Score de 0 a 100 considera apenas dados em reais (BRL), é um indicador experimental e não uma pontuação oficial de crédito. Pontos conhecidos são normalizados somente com ao menos 75% do peso disponível. Consulte a cobertura e as premissas.',
+                'Rentabilidade média informada é ponderada pelo saldo atual das posições com taxa de desempenho explícita e consulta recente. A variação estimada compara saldo líquido e capital original, sem considerar fluxos intermediários. Rendimentos distribuídos são consultados separadamente e não somados à variação; taxas contratadas não contam.',
+                'Score de 0 a 100 considera apenas dados em reais (BRL), é um indicador experimental e não uma pontuação oficial de crédito. Pontos conhecidos são normalizados a partir de 35% do peso, com pelo menos um indicador central (margem ou reserva). A faixa exibe o efeito possível dos critérios ausentes. Consulte cobertura e premissas.',
                 'Dados podem estar parciais mesmo após uma sincronização bem-sucedida. Ausência de histórico não é valor zero.'
             ]}

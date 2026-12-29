@@ -30,7 +30,7 @@ class PluggyClient:
         self.expires_at=0
         self._opener=build_opener(_NoRedirect())
 
-    def _request(self, method, path, payload=None):
+    def _request(self, method, path, payload=None, *, timeout=35, retry_limit=2):
         if not isinstance(path,str) or not path.startswith('/') or path.startswith('//') or '#' in path:
             raise PluggyError('Caminho de API inválido.')
         data=json.dumps(payload).encode() if payload is not None else None
@@ -42,7 +42,7 @@ class PluggyClient:
             if path!='/auth': headers['X-API-KEY']=self._auth()
             req=Request(BASE+path,data=data,headers=headers,method=method)
             try:
-                with self._opener.open(req,timeout=35) as res:
+                with self._opener.open(req,timeout=timeout) as res:
                     raw=res.read(MAX_RESPONSE+1)
                     if len(raw)>MAX_RESPONSE:
                         raise PluggyError('Resposta da Pluggy acima do limite permitido.')
@@ -53,10 +53,10 @@ class PluggyClient:
                 code=e.code
                 retry_after=e.headers.get('Retry-After','') if e.headers else ''
                 e.close()
-                if code==401 and path!='/auth' and not refreshed:
+                if code==401 and path!='/auth' and not refreshed and retry_limit:
                     self.api_key=None; self.expires_at=0; refreshed=True
                     continue
-                if method=='GET' and code in {429,500,502,503,504} and retries<2:
+                if method=='GET' and code in {429,500,502,503,504} and retries<retry_limit:
                     delay=min(10,max(1,int(retry_after))) if retry_after.isdecimal() and len(retry_after)<=4 else 2**retries
                     retries+=1
                     time.sleep(delay)
@@ -64,7 +64,7 @@ class PluggyClient:
                 # Não imprimir conteúdo bruto: pode conter dados bancários/segredos.
                 raise PluggyError(f'Pluggy respondeu HTTP {code}.') from None
             except (URLError,TimeoutError,ConnectionError) as exc:
-                if method=='GET' and retries<2:
+                if method=='GET' and retries<retry_limit:
                     time.sleep(2**retries); retries+=1; continue
                 raise PluggyError('Falha de conexão com Pluggy.') from None
 
@@ -108,16 +108,17 @@ class PluggyClient:
             return endpoint + ('?'+parsed.query if parsed.query else '')
         raise PluggyError('Cursor de paginação fora do endpoint autorizado.')
 
-    def _paged(self,path,*,cursor_required=False):
+    def _paged(self,path,*,cursor_required=False,max_pages=MAX_PAGES,get=None):
+        get=get or self.get
         endpoint=urlsplit(path).path
         rows=[]
         visited=set()
         seen_page_ids=set()
         expected_total=None
-        for _ in range(MAX_PAGES):
+        for _ in range(max_pages):
             if path in visited: raise PluggyError('A paginação da Pluggy retornou um cursor repetido.')
             visited.add(path)
-            page=self.get(path)
+            page=get(path)
             if cursor_required and not isinstance(page,dict):
                 raise PluggyError('Resposta inesperada na listagem paginada de transações.')
             chunk=self._results(page)
@@ -176,3 +177,11 @@ class PluggyClient:
     def transactions(self,account_id,date_from):
         path=f'/v2/transactions?accountId={quote(str(account_id),safe="")}&dateFrom={quote(str(date_from),safe="")}'
         return self._paged(path,cursor_required=True)
+
+    def investment_transactions(self,investment_id,date_from,date_to):
+        endpoint='/v2/investments/'+quote(str(investment_id),safe='')+'/transactions'
+        path=endpoint+'?'+urlencode({'dateFrom':date_from,'dateTo':date_to})
+        # Bounded enrichment; a failure leaves balances available and prior
+        # observation marked stale. Never silently truncate a second page.
+        return self._paged(path,cursor_required=True,max_pages=2,
+                           get=lambda p:self._request('GET',p,timeout=3,retry_limit=0))

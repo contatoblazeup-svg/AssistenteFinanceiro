@@ -1,5 +1,7 @@
 """Camada exclusivamente online. Sem dados ou credenciais no disco permanente."""
 import os, json, re, secrets, tempfile, uuid, hmac
+from datetime import datetime, timezone
+from threading import Lock
 from pathlib import Path
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.error import HTTPError, URLError
@@ -17,6 +19,9 @@ from sync_pluggy import sync_once
 ROOT = Path(__file__).resolve().parent
 LIMIT = 3_500_000
 COOKIE = '__Host-finance'
+AUTO_INTERVAL=6*60*60
+PROVIDER_CHECK_INTERVAL=15*60
+SYNC_LOCK=Lock()
 STATIC = {'/manifest.webmanifest': ('manifest.webmanifest','application/manifest+json'),
           '/sw.js': ('sw.js','application/javascript; charset=utf-8'),
           '/icons/icon-192.png': ('icons/icon-192.png','image/png'),
@@ -118,16 +123,109 @@ def save_state(c,row,payload):
                     body={'payload':payload,'revision':row['revision']+1},prefer='return=representation')
     if not isinstance(result,list) or len(result)!=1: raise Problem(409,'Dados alterados em outro acesso. Atualize e tente novamente.')
 
+def pluggy_config():
+    wanted={x.strip() for x in os.environ.get('PLUGGY_ITEM_IDS','').split(',') if x.strip()}
+    if not wanted or not os.environ.get('PLUGGY_CLIENT_ID') or not os.environ.get('PLUGGY_CLIENT_SECRET'):
+        raise Problem(503,'Configure a integração Pluggy e os IDs autorizados.')
+    return wanted
+
+def bank_refresh(c, automatic=False):
+    # A API do Pluggy já contém o snapshot dos bancos. Não forçamos a
+    # atualização de Items (PATCH), nem acessamos conexões fora da allowlist.
+    if not SYNC_LOCK.acquire(blocking=False):
+        return {'ok':True,'skipped':True}
+    try:
+        row=load_state(c)
+        now=datetime.now(timezone.utc)
+        last=None
+        if automatic and row['payload'].get('autoSyncAt'):
+            try:
+                last=datetime.fromisoformat(row['payload']['autoSyncAt'].replace('Z','+00:00'))
+                if 0 <= (now-last).total_seconds() < PROVIDER_CHECK_INTERVAL:
+                    return {'ok':True,'skipped':True}
+            except (ValueError,TypeError): last=None
+        wanted=pluggy_config()
+        client=PluggyClient()
+        if automatic and last and 0 <= (now-last).total_seconds() < AUTO_INTERVAL:
+            # Consulta leve da versão do dado já mantido pelo Pluggy. Não
+            # requisita uma nova sincronização ao banco nem faz PATCH em Items.
+            # Se o provedor não informa lastUpdatedAt, usa a janela de 6h.
+            changed=False
+            for iid in sorted(wanted):
+                try:
+                    item=client.item(iid)
+                    if not isinstance(item,dict) or item.get('id')!=iid: continue
+                    stamp=item.get('lastUpdatedAt')
+                    if isinstance(stamp,str):
+                        updated=datetime.fromisoformat(stamp.replace('Z','+00:00'))
+                        if updated>last: changed=True;break
+                except (PluggyError,ValueError,TypeError,TimeoutError): continue
+            if not changed: return {'ok':True,'skipped':True}
+        # O snapshot bancário é refeito em temporário e só persistido após
+        # validação. A revisão otimista protege edições em outros dispositivos.
+        with tempfile.TemporaryDirectory() as tmp:
+            db=Path(tmp)/'state.sqlite'
+            storage.import_payload(row['payload'],db)
+            failed=False
+            try: sync_once(client,db,wanted=wanted)
+            except PluggyError: failed=True
+            payload=storage.export_payload(db)
+        try:
+            payload['wealth']=wealth.refresh(client,wanted,payload.get('wealth'))
+        except (PluggyError,ValueError,TimeoutError): pass
+        payload['autoSyncAt']=now.isoformat(timespec='seconds')
+        # Evita sobrescrever alterações feitas durante a consulta. A tentativa
+        # seguinte recuperará o snapshot; não fazemos retry cego com dado antigo.
+        save_state(c,row,payload)
+        if failed: raise Problem(502,'Sincronização bancária não concluída. Dados anteriores preservados.')
+        return {'ok':True,'skipped':False,'syncStatus':payload.get('syncStatus')}
+    finally:
+        SYNC_LOCK.release()
+
 def mutate(c,path,body):
+    if path in ('/api/sync','/api/auto-sync'):
+        if body: raise ValueError()
+        return bank_refresh(c,automatic=path=='/api/auto-sync')
     row=load_state(c)
+    if path=='/api/category-override':
+        if set(body)!={'id','category'} or not isinstance(body['id'],str): raise ValueError()
+        tid=storage._id(body['id'],'ID da compra')
+        cat=storage._category(body['category'])
+        payload=dict(row['payload'])
+        if tid not in {str(t['id']) for t in payload['txs']}: raise Problem(404,'Compra não encontrada.')
+        payload['categoryOverrides']={**payload.get('categoryOverrides',{}),tid:cat}
+        save_state(c,row,payload)
+        return {'ok':True,'categoryOverrides':payload['categoryOverrides']}
+    if path=='/api/entry-override':
+        if set(body)!={'id','kind'} or not isinstance(body['id'],str): raise ValueError()
+        eid=storage._id(body['id'],'ID da entrada')
+        kind=body['kind']
+        if kind is not None and (not isinstance(kind,str) or kind not in storage.ENTRY_KINDS): raise ValueError()
+        payload=dict(row['payload'])
+        if eid not in {str(t['id']) for t in payload.get('entries',[])}: raise Problem(404,'Entrada não encontrada.')
+        overrides=dict(payload.get('entryOverrides',{}))
+        if kind is None: overrides.pop(eid,None)
+        else: overrides[eid]=kind
+        payload['entryOverrides']=overrides
+        save_state(c,row,payload)
+        return {'ok':True,'entryOverrides':overrides}
+    if path=='/api/alerts/read':
+        if set(body)!={'id','read'} or not isinstance(body['id'],str) or not re.fullmatch(r'[0-9]{4}-[0-9]{2}:[a-f0-9]{16}',body['id']) or not isinstance(body['read'],bool): raise ValueError()
+        payload=dict(row['payload'])
+        ids=[v for v in payload.get('readAlerts',[]) if v!=body['id']]
+        if body['read']: ids.append(body['id'])
+        payload['readAlerts']=ids[-4000:]
+        save_state(c,row,payload)
+        return {'ok':True,'readAlerts':payload['readAlerts']}
     if path=='/api/crypto/settings':
         payload=dict(row['payload'])
         payload['crypto']=crypto_watch.validate_settings(body)
         save_state(c,row,payload)
         return {'ok':True,'crypto':payload['crypto']}
     if path=='/api/crypto':
-        if body: raise ValueError()
-        return {'ok':True,'snapshot':crypto_watch.refresh(crypto_watch.validate_settings(row['payload'].get('crypto',crypto_watch.DEFAULT)))}
+        if body and (set(body)!={'quotesOnly'} or not isinstance(body['quotesOnly'],bool)): raise ValueError()
+        settings=crypto_watch.validate_settings(row['payload'].get('crypto',crypto_watch.DEFAULT))
+        return {'ok':True,'snapshot':crypto_watch.refresh(settings,quotes_only=True) if body.get('quotesOnly') else crypto_watch.refresh(settings)}
     if path=='/api/wealth':
         if body: raise ValueError()
         wanted={x.strip() for x in os.environ.get('PLUGGY_ITEM_IDS','').split(',') if x.strip()}
@@ -140,7 +238,6 @@ def mutate(c,path,body):
     with tempfile.TemporaryDirectory() as tmp:
         db=Path(tmp)/'state.sqlite'
         storage.import_payload(row['payload'],db)
-        failed=False
         if path=='/api/categories':
             if set(body) not in ({'key','category'},{'description','category'}) or not all(isinstance(v,str) for v in body.values()): raise ValueError()
             if 'key' in body: storage.set_category_key(body['key'],body['category'],db)
@@ -154,18 +251,9 @@ def mutate(c,path,body):
         elif path=='/api/import':
             storage.validate_payload(body)
             storage.import_payload(body,db)
-        elif path=='/api/sync':
-            if body: raise ValueError()
-            wanted={x.strip() for x in os.environ.get('PLUGGY_ITEM_IDS','').split(',') if x.strip()}
-            if not wanted or not os.environ.get('PLUGGY_CLIENT_ID') or not os.environ.get('PLUGGY_CLIENT_SECRET'):
-                raise Problem(503,'Configure a integração Pluggy e os IDs autorizados.')
-            try: sync_once(PluggyClient(),db,wanted=wanted)
-            except PluggyError: failed=True
         payload=storage.export_payload(db)
         save_state(c,row,payload)
-    if failed: raise Problem(502,'Sincronização não concluída. Dados anteriores preservados.')
-    return {'ok':True, **({'meta':meta} if path=='/api/settings' else {}),
-            **({'syncStatus':payload.get('syncStatus')} if path=='/api/sync' else {})}
+    return {'ok':True, **({'meta':meta} if path=='/api/settings' else {})}
 
 def login_html(nonce):
     return f'''<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Assistente Financeiro</title><style>
@@ -173,7 +261,7 @@ body{{background:#111827;color:#f5f7fa;font:16px system-ui;min-height:100vh;disp
 
 def panel_html(payload,nonce):
     template=(ROOT/'web/modelo.html').read_text(encoding='utf-8')
-    controls='''<section style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0"><button id="cloud-sync" class="btn">Sincronizar bancos</button><a href="/api/export" class="btn" download>Exportar dados</a><button id="cloud-import" class="btn">Importar backup</button><input id="cloud-file" type="file" accept=".json,application/json" hidden><button id="cloud-privacy" class="btn" type="button">Ocultar valores</button><button id="cloud-logout" class="btn">Sair</button><span id="cloud-status" role="status"></span></section>'''
+    controls='''<section style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0"><button id="cloud-sync" class="btn">Atualizar agora</button><a href="/api/export" class="btn" download>Exportar dados</a><button id="cloud-import" class="btn">Importar backup</button><input id="cloud-file" type="file" accept=".json,application/json" hidden><button id="cloud-privacy" class="btn" type="button">Ocultar valores</button><button id="cloud-logout" class="btn">Sair</button><span id="cloud-status" role="status"></span></section>'''
     script='''<script>
 const cloudStatus=document.getElementById('cloud-status');
 const privacy=document.getElementById('cloud-privacy');
@@ -181,7 +269,30 @@ const privacyLabel=()=>{privacy.textContent=document.body.classList.contains('oc
 privacy.addEventListener('click',()=>{document.body.classList.toggle('ocultar');try{localStorage.setItem('ctrl-ocultar',document.body.classList.contains('ocultar')?'1':'0')}catch{}privacyLabel()});
 new MutationObserver(privacyLabel).observe(document.body,{attributes:true,attributeFilter:['class']});privacyLabel();
 async function cloudPost(path,body){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(r.status===401){location.replace('/');throw Error('Sessão expirada.')}if(!r.ok){const j=await r.json().catch(()=>({}));throw Error(j.error||'Operação não concluída.')}return r.json()}
-document.getElementById('cloud-sync').addEventListener('click',async e=>{const b=e.currentTarget;b.disabled=true;cloudStatus.textContent='Sincronizando…';try{await cloudPost('/api/sync',{});location.reload()}catch(err){cloudStatus.textContent=err.message;b.disabled=false}});
+let bankBusy=false,bankStopped=false,bankLastCheck=0;
+async function refreshBank(manual=false){
+ if(bankBusy||(!manual&&(bankStopped||document.hidden||Date.now()-bankLastCheck<15*60*1000)))return;
+ if(!manual&&(flushing||document.activeElement?.matches('input,textarea,select')))return;
+ bankBusy=true;bankLastCheck=Date.now();const btn=document.getElementById('cloud-sync');btn.disabled=true;
+ cloudStatus.textContent=manual?'Consultando bancos…':'Verificando atualizações…';
+ try{
+  const r=await fetch(manual?'/api/sync':'/api/auto-sync',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+  if(r.status===401){bankStopped=true;throw Error('Sessão expirada — entre novamente para atualizar.')}
+  if(!r.ok){const j=await r.json().catch(()=>({}));throw Error(j.error||'Consulta indisponível.')}
+  const data=await fetch('/api/data',{cache:'no-store'});if(!data.ok)throw Error('Dados não atualizados.');
+  const next=await data.json();
+  if(manual||next.autoSyncAt!==PLUGGY.autoSyncAt||next.atualizado!==PLUGGY.atualizado){
+   if(document.activeElement?.matches('input,textarea,select')||flushing){cloudStatus.textContent='Dados atualizados; serão exibidos na próxima consulta.';bankLastCheck=0;}
+   else{Object.assign(PLUGGY,next);for(const key of Object.keys(BANCOS))delete BANCOS[key];for(const c of PLUGGY.contas||[])BANCOS[c.banco]=c.nome;for(const t of PLUGGY.txs||[])if(!BANCOS[t.banco])BANCOS[t.banco]=t.banco;initData();render();window.dispatchEvent(new Event('af-data'));}
+  }
+  if(bankLastCheck)cloudStatus.textContent='Atualização automática ativa · conforme disponibilidade dos bancos.';
+ }catch(err){cloudStatus.textContent=err.message;}finally{bankBusy=false;btn.disabled=false;}
+}
+document.getElementById('cloud-sync').addEventListener('click',()=>refreshBank(true));
+setTimeout(()=>refreshBank(),4000);
+setInterval(()=>refreshBank(),15*60*1000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshBank()});
+window.addEventListener('online',()=>refreshBank());
 document.getElementById('cloud-logout').addEventListener('click',async()=>{try{await cloudPost('/api/logout',{});location.replace('/')}catch(err){cloudStatus.textContent=err.message}});
 document.getElementById('cloud-import').addEventListener('click',()=>document.getElementById('cloud-file').click());
 document.getElementById('cloud-file').addEventListener('change',async e=>{const f=e.target.files[0];if(!f)return;if(!confirm('Substituir os dados atuais pelo backup selecionado? Uma cópia anterior será mantida no servidor.')){e.target.value='';return}try{if(f.size>3500000)throw Error('Arquivo acima do limite.');await cloudPost('/api/import',JSON.parse(await f.text()));location.reload()}catch(err){cloudStatus.textContent=err.message;e.target.value=''}});
@@ -227,6 +338,13 @@ def application(env,start):
         c=config()
         if env.get('HTTP_HOST','').lower()!=urlsplit(c['APP_ORIGIN']).netloc:
             raise Problem(403,'Host não autorizado.')
+        if method=='GET' and path=='/api/cron/sync':
+            expected=os.environ.get('CRON_SECRET','')
+            supplied=env.get('HTTP_AUTHORIZATION','')
+            if len(expected)<16 or not hmac.compare_digest(supplied.encode(),('Bearer '+expected).encode()):
+                raise Problem(401,'Acesso de agendamento não autorizado.')
+            result=bank_refresh(c,automatic=True)
+            return respond(200,{'ok':True,'skipped':result.get('skipped',False)})
         site=env.get('HTTP_SEC_FETCH_SITE','')
         if site not in ('','same-origin','none'): raise Problem(403,'Origem não autorizada.')
         if method=='POST' and env.get('HTTP_ORIGIN')!=c['APP_ORIGIN']:
@@ -247,7 +365,7 @@ def application(env,start):
                 n=secrets.token_urlsafe(24);return respond(200,login_html(n),'text/html; charset=utf-8',n)
             raise
         if method=='GET':
-            if path=='/api/health': return respond(200,{'ok':True,'mode':'cloud-private','version':'6'})
+            if path=='/api/health': return respond(200,{'ok':True,'mode':'cloud-private','version':'7'})
             if path=='/api/insights':
                 q=parse_qs(env.get('QUERY_STRING',''),keep_blank_values=True,max_num_fields=2)
                 if set(q)-{'period','month'} or any(len(v)!=1 for v in q.values()): raise ValueError()
@@ -260,7 +378,7 @@ def application(env,start):
                 if path in ('/','/index.html'):
                     n=secrets.token_urlsafe(24);return respond(200,panel_html(payload,n),'text/html; charset=utf-8',n)
                 return respond(200,payload,extra=[('Content-Disposition','attachment; filename="assistente-financeiro.json"')] if path=='/api/export' else ())
-        if method=='POST' and path in ('/api/categories','/api/rules','/api/settings','/api/import','/api/sync','/api/wealth','/api/crypto','/api/crypto/settings'):
+        if method=='POST' and path in ('/api/categories','/api/rules','/api/settings','/api/import','/api/sync','/api/wealth','/api/crypto','/api/crypto/settings','/api/auto-sync','/api/category-override','/api/alerts/read','/api/entry-override'):
             return respond(200,mutate(c,path,read_body(env)))
         raise Problem(404,'Rota não encontrada.')
     except Problem as e: return respond(e.status,{'error':e.message})

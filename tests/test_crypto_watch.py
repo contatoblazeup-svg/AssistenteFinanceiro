@@ -111,5 +111,84 @@ class CryptoTests(unittest.TestCase):
         def req(*args): return {'data':{'attributes':{'wallet_address':'0x'+'ab'*20,'balances':[],'networks':[],'total_value_usd':'0'}}}
         self.assertEqual(cw._wallet(SETTINGS['wallets'][0],CONFIG,req)['state'],'unavailable')
 
+    def test_usd_change_and_quote_only(self):
+        calls=[]
+        def req(url, headers):
+            calls.append(url)
+            return {'bitcoin':{'brl':500000,'usd':100000,'brl_24h_change':-5,'usd_24h_change':3}}
+        res=cw.refresh(SETTINGS,request=req,config=CONFIG,quotes_only=True,alchemy_key='test')
+        self.assertEqual(len(calls),1)
+        self.assertTrue(res['quotesOnly'])
+        self.assertEqual(res['watchers'],[])
+        self.assertEqual(res['healthAlerts'],[])
+        self.assertEqual(res['quotes']['rows'][0]['change24h'],3)
+        self.assertIn('USD',res['quotes']['note'])
+
+    def test_alchemy_scaled_balances_and_partial_coverage(self):
+        def req(url,headers,body):
+            self.assertEqual(url,cw.ALCHEMY+'test/assets/tokens/by-address')
+            self.assertEqual(body['addresses'],[{'address':ADDRESS,'networks':['eth-mainnet','base-mainnet']}])
+            self.assertTrue(body['withPrices'])
+            return {'data':{'tokens':[
+                {'address':ADDRESS,'network':'eth-mainnet','tokenAddress':None,'tokenBalance':'0x0de0b6b3a7640000',
+                 'tokenMetadata':{'decimals':18,'name':'Ether','symbol':'ETH'},'tokenPrices':[{'currency':'usd','value':'2500'}]},
+                {'address':ADDRESS,'network':'eth-mainnet','tokenAddress':'0x'+'ab'*20,'tokenBalance':'1000000',
+                 'tokenMetadata':{'decimals':6,'name':'USD Coin','symbol':'USDC'},'tokenPrices':[{'currency':'usd','value':'1'}]},
+                {'address':ADDRESS,'network':'eth-mainnet','tokenAddress':'0x'+'cd'*20,'tokenBalance':'0x1',
+                 'tokenMetadata':{'decimals':6,'name':'Unknown','symbol':'U'},'tokenPrices':[]}
+            ]},'error':{'partialErrors':[{'network':'base-mainnet'}]}}
+        res=cw._alchemy_wallet(SETTINGS['wallets'][0],'test',req)
+        self.assertEqual(res['provider'],'Alchemy')
+        self.assertEqual(res['state'],'partial')
+        self.assertEqual(res['totalUsd'],2501)
+        self.assertEqual(res['rows'][0]['balance'],1)
+        self.assertIsNone(res['rows'][-1]['valueUsd'])
+        self.assertIsNone(res['networks'][1]['valueUsd'])
+
+    def test_alchemy_pagination_and_network_splitting(self):
+        wallet={'address':ADDRESS,'label':'X','networks':['eth','base','arbitrum','optimism','bsc','avax'],'aave':False}
+        requests=[]
+        def req(url, headers, body):
+            requests.append((body['addresses'][0]['networks'][:],body.get('pageKey')))
+            if body.get('pageKey') or len(body['addresses'][0]['networks'])==1:
+                return {'data':{'tokens':[]}}
+            return {'data':{'tokens':[],'pageKey':'safe-opaque'}}
+        res=cw._alchemy_wallet(wallet,'test',req)
+        self.assertEqual(len(requests),3)
+        self.assertEqual(len(requests[0][0]),5)
+        self.assertEqual(requests[1][1],'safe-opaque')
+        self.assertEqual(res['state'],'ok')
+        self.assertEqual(res['totalUsd'],0)
+
+    def test_alchemy_preferred_without_cg_pro(self):
+        settings={'holdings':[],'wallets':[{'address':ADDRESS,'label':'X','networks':['eth'],'aave':False}]}
+        seen=[]
+        def req(url,headers,body=None):
+            seen.append(url)
+            if 'simple/price' in url:return {}
+            return {'data':{'tokens':[]}}
+        res=cw.refresh(settings,request=req,config=(cw.DEMO,{},'demo'),alchemy_key='not-a-secret')
+        self.assertEqual(res['watchers'][0]['wallet']['provider'],'Alchemy')
+        self.assertEqual(res['watchers'][0]['wallet']['state'],'ok')
+        self.assertEqual(len(seen),2)
+        self.assertNotIn('not-a-secret',str(res))
+
+    def test_health_threshold_and_alerts(self):
+        settings={**SETTINGS,'autoWatch':True,'wallets':[dict(SETTINGS['wallets'][0],healthThreshold=1.5)]}
+        self.assertEqual(cw.validate_settings(settings),settings)
+        self.assertEqual(cw.health_alerts(settings,[{'aave':{'address':ADDRESS,'state':'partial','markets':[
+            {'market':'Safe','chainId':1,'healthFactor':1.5},
+            {'market':'No debt','chainId':1,'healthFactor':None},
+            {'market':'Watch','chainId':1,'healthFactor':1.4},
+            {'market':'Critical','chainId':1,'healthFactor':0.9},
+        ]}}])[-1]['severity'],'critical')
+        self.assertEqual(len(cw.health_alerts(settings,[{'aave':{'address':ADDRESS,'state':'ok','markets':[{'healthFactor':1.4},{'healthFactor':0.9}]}}])),2)
+        self.assertFalse(cw.health_alerts(settings,[{'aave':{'address':ADDRESS,'state':'unavailable','markets':[{'healthFactor':0.9}]}}]))
+        for value in (True,0.5,101,float('nan')):
+            with self.assertRaises(ValueError):
+                cw.validate_settings({**SETTINGS,'wallets':[dict(SETTINGS['wallets'][0],healthThreshold=value)]})
+        with self.assertRaises(ValueError):
+            cw.validate_settings({**SETTINGS,'autoWatch':'true'})
+
 if __name__=='__main__':
     unittest.main()

@@ -32,7 +32,7 @@
     if(d.demo)return warn('Modo demonstração: estes valores são fictícios. Sincronize suas instituições antes de interpretar o diagnóstico.');
     if(d.syncState!=='success')return warn('Sincronização não concluída ou não disponível. Há risco de registros ausentes ou desatualizados.');
     if(!cur.incomeCovered)return warn('A janela de entradas deste período não está integralmente observada. Exibimos somente valores conhecidos, sem inferir renda ausente.');
-    return note('A fonte é o histórico observado das instituições conectadas. Revise a cobertura, pois a ausência de um lançamento não significa que ele não exista.');
+    return note('A fonte é o histórico observado das instituições conectadas. Revise a cobertura, pois a ausência de um lançamento não significa que ele não exista.'+(cur.entryManualCount?' '+cur.entryManualCount+' entrada(s) foram classificadas por você.':''));
   }
   function healthBox(d){
     const h=d.health,n=panel();n.classList.add('insight-hero');
@@ -40,6 +40,8 @@
     ring.setAttribute('aria-label',f(h.score)?'Indicador de saúde financeira '+h.score+' de 100':'Indicador de saúde financeira indisponível');
     const inner=el('div');inner.append(el('strong','',f(h.score)?String(h.score):'—'),el('small','','de 100'));ring.append(inner);
     summary.append(el('h2','','Saúde financeira'),ring,el('span','insight-tag',h.status==='available'?'Indicadores disponíveis':h.status==='provisional'?'Score provisório':'Histórico insuficiente'),note(h.coveredWeight+'% do peso dos indicadores disponível'),note('Base: '+day(h.from)+' a '+day(h.to)),note('Indicador experimental em reais, não pontuação oficial de crédito.'));
+    if(h.status==='provisional'&&h.range){summary.append(el('p','insight-warning','Faixa pelos critérios observados: '+h.range.min.toLocaleString('pt-BR')+'–'+h.range.max.toLocaleString('pt-BR')+' pontos. O número acima é um indicador normalizado, não um score completo.'))}
+    if(h.status==='insufficient')summary.append(note('Para calcular, precisamos de renda e despesas confirmadas ou saldo disponível com despesas de ao menos um mês encerrado.'))
     const cols=el('div','insight-components');
     for(const c of h.components){const box=el('div','insight-component'),r=el('div');r.append(el('span','',c.label),el('strong','insight-value',f(c.points)?c.points.toLocaleString('pt-BR')+' / '+c.weight+' pontos':'Sem dados'));box.append(r,track(f(c.points)?c.points/c.weight*100:0,'insight-sensitive'),el('small','insight-small',c.hint));cols.append(box)}
     n.append(summary,cols);return n;
@@ -48,11 +50,15 @@
     const w=d.wealth||{},keys=Object.keys(w.currencies||{});
     if(!keys.length){const n=panel('Patrimônio e rentabilidade');n.append(note('Atualize o patrimônio na aba correspondente. Sem posições conhecidas, não calculamos taxas ou concentração.'));root.append(n,note('Não sou consultor financeiro. A análise é informativa e educacional e não recomenda compra ou venda de ativos específicos.'));return}
     for(const cur of keys){
-      const a=w.currencies[cur],n=panel('Rentabilidade informada · '+cur),rates=el('div','insight-duo');
+      const a=w.currencies[cur],n=panel('Rentabilidade e desempenho · '+cur),rates=el('div','insight-duo');
+      const v=a.positionPerformance||{},dd=a.distributions||{};
+      n.append(dashboardGrid(metric('Variação sobre o capital',pct(v.rate),f(v.rate)?v.positions+'/'+v.totalPositions+' posições · '+v.estimatedPositions+' estimada(s), sem anualização':'Capital original ou saldo ausente',f(v.rate)&&v.rate<0?'insight-negative':''),metric('Lucro líquido informado',money(v.reportedProfit,cur),'Valores reportados pela instituição',f(v.reportedProfit)&&v.reportedProfit<0?'insight-negative':''),metric('Variação estimada',money(v.estimatedVariation,cur),'Saldo líquido menos capital originalmente investido',f(v.estimatedVariation)&&v.estimatedVariation<0?'insight-negative':''),metric('Distribuições líquidas',money(dd.net,cur),(dd.netPositions||0)+'/'+(dd.totalPositions||0)+' posições com valor líquido informado')));
+      n.append(note('Estimativas de variação não representam rentabilidade histórica: não incluem retiradas ou fluxos intermediários. Distribuições são separadas, não some bruto, líquido e variação. '+(dd.observedPositions||0)+'/'+(dd.totalPositions||0)+' posições com consulta de rendimentos recente nos últimos 365 dias.'));
+      if(f(dd.gross))n.append(line('Distribuições brutas conhecidas',money(dd.gross,cur),null,(dd.grossPositions||0)+' posições com valor bruto informado'));
       const ks=[['lastMonthRate','Último mês'],['lastTwelveMonthsRate','Últimos 12 meses'],['annualRate','Ano informado']];
       for(const [k,label] of ks){const r=a.rates[k];rates.append(metric(label,pct(r.rate),f(r.coverage)?'Cobertura de saldo: '+pct(r.coverage)+' · '+r.positions+'/'+r.totalPositions+' posições':'Taxa não informada pelas instituições',f(r.rate)&&r.rate<0?'insight-negative':''))}
-      const p=a.sincePurchase;rates.append(metric('Desde a aplicação',pct(p.rate),f(p.rate)?p.positions+'/'+p.totalPositions+' posições com capital e lucro informado · não anualizado':'Capital ou lucro não informado',f(p.rate)&&p.rate<0?'insight-negative':''));
-      n.append(rates,note('Média ponderada pelo saldo atual das posições com taxa de desempenho informada pela Pluggy. Não é a rentabilidade histórica consolidada. Taxas contratadas, como percentual do CDI, não entram no cálculo. Confira a unidade e o período com sua instituição.'));
+      const p=a.sincePurchase;rates.append(metric('Lucro oficial sobre capital aplicado',pct(p.rate),f(p.rate)?p.positions+'/'+p.totalPositions+' posições com capital e lucro informado · não anualizado':'Capital ou lucro não informado',f(p.rate)&&p.rate<0?'insight-negative':''));
+      n.append(rates,note('Taxas de desempenho informadas (média ponderada pelo saldo) não fazem parte dos dados compartilhados pelo Open Finance. Quando ausentes, não são substituídas por taxas contratadas, como % do CDI. A variação acima usa saldo e capital original quando disponíveis.'));
       if(!a.investmentsFresh)n.append(warn('A carteira tem conexões parciais, antigas ou valores não informados. A concentração e a rentabilidade podem representar apenas parte do patrimônio.'));
       root.append(n);
       const duo=el('div','insight-duo'),byType=panel('Distribuição por tipo · '+cur),byBank=panel('Distribuição por instituição · '+cur);
@@ -90,7 +96,7 @@
     const cur=d.current;
     return dashboardGrid(
       metric('Despesas líquidas registradas',money(cur.expense),comparison(d,'expense')),
-      metric('Entradas bancárias observadas',money(cur.received),cur.incomeCovered?comparison(d,'received'):'Histórico parcial ou indisponível'),
+      metric('Entradas externas confirmadas',money(cur.received),cur.incomeCovered?comparison(d,'received'):'Histórico parcial ou indisponível'),
       metric('Renda confirmada',money(cur.income),cur.incomeCovered?comparison(d,'income'):'Não confundir com transferências'),
       metric('Margem analítica',money(cur.margin),f(cur.savingsRate)?'Proporção da renda: '+pct(cur.savingsRate):'Cobertura insuficiente ou renda zero',f(cur.margin)?cur.margin<0?'insight-negative':'insight-positive':'')
     );
@@ -98,8 +104,9 @@
   function entryBreakdown(d){
     const n=panel('O que entrou nas contas'),k=d.current.entryKinds,names={income:'Renda confirmada',external:'Recebimentos externos não classificados como renda',internal:'Transferências entre próprias contas',investment:'Resgates / movimentações de investimento',refund:'Estornos ou reembolsos',unknown:'Origem ainda não identificada'};
     if(!k){n.append(note('Nenhuma entrada disponível para o período.'));return n}
-    for(const name of Object.keys(names))n.append(line(names[name],money(k[name])));
-    n.append(note('Entradas não equivalem a receita. A margem analítica usa somente renda confirmada, menos as despesas registradas; não é o saldo bancário.'));
+    for(const name of Object.keys(names))n.append(line(names[name],money(k[name]),null,['internal','investment','unknown'].includes(name)?'Não somado ao total de entradas externas':''));
+    if(d.current.entryManualCount)n.append(note(d.current.entryManualCount+' '+(d.current.entryManualCount===1?'entrada classificada':'entradas classificadas')+' por você.'));
+    n.append(note('Transferências entre contas próprias, movimentações de investimentos e créditos sem titularidade confirmada não entram no total externo. A margem usa somente renda confirmada, menos despesas registradas; não é o saldo bancário.'));
     return n;
   }
   function timeline(d){
@@ -118,7 +125,7 @@
     const n=panel('Comparação com período anterior'),scroll=el('div','insight-scroll'),table=el('table','insight-data-table'),thead=el('thead'),r=el('tr');
     for(const h of ['Indicador','Período selecionado','Período de referência'])r.append(el('th','',h));thead.append(r);table.append(thead);
     const tb=el('tbody');
-    for(const [k,label] of [['expense','Despesas líquidas'],['received','Entradas bancárias'],['income','Renda confirmada'],['margin','Margem analítica']]){
+    for(const [k,label] of [['expense','Despesas líquidas'],['received','Entradas externas confirmadas'],['income','Renda confirmada'],['margin','Margem analítica']]){
       const row=el('tr');row.append(el('td','',label),el('td','insight-value',money(d.current[k])),el('td','insight-value',money(d.previous[k])));tb.append(row);
     }
     table.append(tb);scroll.append(table);n.append(scroll,note('Referência: '+day(d.previous.from)+' a '+day(d.previous.to)+'. '+(d.complete?'Período de mesma duração em meses.':'Comparação limitada ao mesmo número aproximado de dias do período em curso.')));
@@ -136,7 +143,7 @@
     analysis.append(coverage(d),healthBox(d),flowCards(d));
     if(f(d.health.cashMonths)||f(d.health.overdue)){
       const extra=el('div','insight-duo');
-      if(f(d.health.cashMonths))extra.append(metric('Reserva em caixa estimada',d.health.cashMonths.toLocaleString('pt-BR')+' meses','Despesas médias dos últimos 3 meses encerrados'));
+      if(f(d.health.cashMonths))extra.append(metric('Reserva em caixa estimada',d.health.cashMonths.toLocaleString('pt-BR')+' meses','Despesas médias dos meses encerrados observados ('+(d.health.observedExpenseMonths||0)+'/3)'));
       if(f(d.health.overdue))extra.append(metric('Faturas vencidas conhecidas',money(d.health.overdue),'Faturas recentes com pagamento informado',d.health.overdue>0?'insight-negative':''));
       analysis.append(extra)
     }
@@ -175,6 +182,7 @@
   analysisBtn.addEventListener('click',refreshAnalysis);reportBtn.addEventListener('click',refreshReport);
   document.querySelectorAll('[data-insight-period]').forEach(b=>b.addEventListener('click',()=>{selected=b.dataset.insightPeriod;document.querySelectorAll('[data-insight-period]').forEach(x=>{x.classList.toggle('on',x===b);x.setAttribute('aria-pressed',String(x===b))});refreshReport()}));
   monthInput.addEventListener('change',()=>{explicitMonth=!!monthInput.value;refreshReport()});printBtn.addEventListener('click',()=>window.print());
+  window.addEventListener('af-data',()=>{fetchedAnalysis=false;fetchedReports=false;show()});
   new MutationObserver(show).observe(document.body,{attributes:true,attributeFilter:['data-pg']});
   show();
 })();
