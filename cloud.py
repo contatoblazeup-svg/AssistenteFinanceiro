@@ -14,6 +14,7 @@ import wealth
 import insights
 import crypto_watch
 import alert_center
+import push_center
 from pluggy_client import PluggyClient, PluggyError
 from sync_pluggy import sync_once
 
@@ -203,6 +204,63 @@ def notify_telegram(count,c):
             return 'sent' if json.loads(r.read(32_768)).get('ok') is True else 'failed'
     except Exception: return 'failed'
 
+def prune_push_devices(c, expired):
+    if not expired: return
+    # Reload newest revision; do not delete a replaced subscription.
+    try:
+        row=load_state(c); p=dict(row['payload']); state=p.get('pushPrivate')
+        if not state: return
+        remain=[d for d in state['devices'] if not any(d['id']==e['id'] and d['subscription']==e['subscription'] for e in expired)]
+        if len(remain)!=len(state['devices']):
+            p['pushPrivate']={**state,'devices':remain};save_state(c,row,p)
+    except Problem: pass
+
+def deliver_push(c,state,events):
+    if not state or not events: return {'accepted':0,'failed':0,'expired':0}
+    from concurrent.futures import ThreadPoolExecutor
+    out={'accepted':0,'failed':0,'expired':0}; expired=[]
+    # Same captured state as the successful alerts commit. Only deliver matching categories.
+    def job(d):
+        count=sum(push_center.group(e['kind']) in d['groups'] for e in events)
+        return push_center.send(state,d,c['APP_ORIGIN'],count) if count else None
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        jobs=[(d,pool.submit(job,d)) for d in state['devices']]
+        for d,f in jobs:
+            result=f.result()
+            if result:
+                out[result]+=1
+                if result=='expired': expired.append(d)
+    prune_push_devices(c,expired)
+    return out
+
+def push_mutate(c,path,body):
+    row=load_state(c); p=dict(row['payload']); state=p.get('pushPrivate')
+    if path=='/api/push/init':
+        if body: raise ValueError()
+        if not state:
+            state=push_center.new_state();p['pushPrivate']=state;save_state(c,row,p)
+        return push_center.config(state)
+    if not state: raise Problem(409,'Ative Web Push primeiro.')
+    if path=='/api/push/register':
+        if set(body)!={'subscription','groups'}: raise ValueError()
+        state=push_center.register(state,body['subscription'],body['groups']);p['pushPrivate']=state;save_state(c,row,p)
+        return push_center.config(state)
+    if path=='/api/push/remove':
+        if set(body)!={'id'} or not isinstance(body['id'],str) or not push_center.ID.fullmatch(body['id']): raise ValueError()
+        state={**state,'devices':[d for d in state['devices'] if d['id']!=body['id']]}
+        p['pushPrivate']=state;save_state(c,row,p);return push_center.config(state)
+    if path=='/api/push/test':
+        if set(body)!={'id'}: raise ValueError()
+        d=next((d for d in state['devices'] if d['id']==body['id']),None)
+        if not d: raise Problem(404,'Dispositivo não registrado.')
+        if d['lastTestAt'] and alert_center._fresh(d['lastTestAt'],datetime.now(timezone.utc),1/60): raise Problem(429,'Aguarde um minuto antes de testar novamente.')
+        d['lastTestAt']=push_center.stamp();p['pushPrivate']=state
+        save_state(c,row,p)
+        result=push_center.send(state,d,c['APP_ORIGIN'],1,test=True)
+        if result=='expired': prune_push_devices(c,[d])
+        return {'delivery':result}
+    raise ValueError()
+
 def refresh_alerts(c):
     if not ALERT_LOCK.acquire(blocking=False):
         return {'ok':True,'skipped':True,'alertCenter':load_state(c)['payload'].get('alertCenter',alert_center.default()),'telegramConfigured':telegram_configured()}
@@ -219,10 +277,12 @@ def refresh_alerts(c):
         # Only the revision winner notifies; never send before durable commit. A provider error
         # is not silently considered delivery. No automatic duplicate retry on ambiguous timeout.
         delivery=notify_telegram(n,c) if n else 'none'
-        return {'ok':True,'alertCenter':state,'newCount':n,'telegramConfigured':telegram_configured(),'delivery':delivery}
+        push_delivery=deliver_push(c,payload.get('pushPrivate'),state['events'][:n]) if n else {}
+        return {'ok':True,'alertCenter':state,'newCount':n,'telegramConfigured':telegram_configured(),'delivery':delivery,'pushDelivery':push_delivery}
     finally: ALERT_LOCK.release()
 
 def mutate(c,path,body):
+    if path.startswith('/api/push/'): return push_mutate(c,path,body)
     if path=='/api/alert-center/check':
         if body: raise ValueError()
         return refresh_alerts(c)
@@ -301,6 +361,8 @@ def mutate(c,path,body):
             if set(body)!={'meta'} or isinstance(body['meta'],bool) or not isinstance(body['meta'],(int,float)): raise ValueError()
             meta=storage.set_budget(body['meta'],db)
         elif path=='/api/import':
+            body={k:v for k,v in body.items() if k!='pushPrivate'}
+            if row['payload'].get('pushPrivate'): body['pushPrivate']=row['payload']['pushPrivate']
             storage.validate_payload(body)
             storage.import_payload(body,db)
         payload=storage.export_payload(db)
@@ -309,7 +371,7 @@ def mutate(c,path,body):
 
 def login_html(nonce):
     return f'''<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Assistente Financeiro</title><style>
-body{{background:#111827;color:#f5f7fa;font:16px system-ui;min-height:100vh;display:grid;place-items:center;margin:0}}main{{width:min(360px,85vw);background:#1d2939;border:1px solid #344154;border-radius:20px;padding:30px;box-sizing:border-box}}h1{{font-size:25px}}label{{display:block;margin-top:16px}}input,button{{width:100%;padding:12px;margin-top:7px;box-sizing:border-box;border-radius:8px;border:1px solid #445166;font:inherit}}input{{background:#111827;color:white}}button{{background:#e7bf74;color:#111827;font-weight:700;cursor:pointer;margin-top:22px}}p{{color:#aeb9ca}}#msg{{color:#f7b4b4}}</style><main><img src="/icons/icon-192.png" width="56" alt=""><h1>Assistente Financeiro</h1><p>Acesso privado ao seu painel.</p><form id="login"><label>E-mail<input id="email" type="email" autocomplete="username" required></label><label>Senha<input id="password" type="password" autocomplete="current-password" required></label><button>Entrar</button></form><p id="msg" role="status"></p></main><script nonce="{nonce}">document.querySelector('#login').addEventListener('submit',async e=>{{e.preventDefault();let b=e.currentTarget.querySelector('button');b.disabled=true;document.querySelector('#msg').textContent='Entrando…';try{{let r=await fetch('/api/login',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{email:document.querySelector('#email').value,password:document.querySelector('#password').value}})}});if(r.ok)location.replace('/');else document.querySelector('#msg').textContent=(await r.json()).error||'Não foi possível entrar.'}}catch{{document.querySelector('#msg').textContent='Falha de conexão.'}}finally{{b.disabled=false;document.querySelector('#password').value=''}}}})</script></html>'''.encode()
+body{{background:#111827;color:#f5f7fa;font:16px system-ui;min-height:100vh;display:grid;place-items:center;margin:0}}main{{width:min(360px,85vw);background:#1d2939;border:1px solid #344154;border-radius:20px;padding:30px;box-sizing:border-box}}h1{{font-size:25px}}label{{display:block;margin-top:16px}}input,button{{width:100%;padding:12px;margin-top:7px;box-sizing:border-box;border-radius:8px;border:1px solid #445166;font:inherit}}input{{background:#111827;color:white}}button{{background:#e7bf74;color:#111827;font-weight:700;cursor:pointer;margin-top:22px}}p{{color:#aeb9ca}}#msg{{color:#f7b4b4}}</style><main><img src="/icons/icon-192.png" width="56" alt=""><h1>Assistente Financeiro</h1><p>Acesso privado ao seu painel.</p><form id="login"><label>E-mail<input id="email" type="email" autocomplete="username" required></label><label>Senha<input id="password" type="password" autocomplete="current-password" required></label><button>Entrar</button></form><p id="msg" role="status"></p></main><script nonce="{nonce}">document.querySelector('#login').addEventListener('submit',async e=>{{e.preventDefault();let b=e.currentTarget.querySelector('button');b.disabled=true;document.querySelector('#msg').textContent='Entrando…';try{{let r=await fetch('/api/login',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{email:document.querySelector('#email').value,password:document.querySelector('#password').value}})}});if(r.ok)location.replace(location.hash==='#p=alertas'?'/' + location.hash:'/');else document.querySelector('#msg').textContent=(await r.json()).error||'Não foi possível entrar.'}}catch{{document.querySelector('#msg').textContent='Falha de conexão.'}}finally{{b.disabled=false;document.querySelector('#password').value=''}}}})</script></html>'''.encode()
 
 def panel_html(payload,nonce):
     template=(ROOT/'web/modelo.html').read_text(encoding='utf-8')
@@ -345,7 +407,7 @@ setTimeout(()=>refreshBank(),4000);
 setInterval(()=>refreshBank(),15*60*1000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshBank()});
 window.addEventListener('online',()=>refreshBank());
-document.getElementById('cloud-logout').addEventListener('click',async()=>{try{await cloudPost('/api/logout',{});location.replace('/')}catch(err){cloudStatus.textContent=err.message}});
+document.getElementById('cloud-logout').addEventListener('click',async()=>{try{if(window.afPushLogout)await window.afPushLogout();await cloudPost('/api/logout',{});location.replace('/')}catch(err){cloudStatus.textContent=err.message}});
 document.getElementById('cloud-import').addEventListener('click',()=>document.getElementById('cloud-file').click());
 document.getElementById('cloud-file').addEventListener('change',async e=>{const f=e.target.files[0];if(!f)return;if(!confirm('Substituir os dados atuais pelo backup selecionado? Uma cópia anterior será mantida no servidor.')){e.target.value='';return}try{if(f.size>3500000)throw Error('Arquivo acima do limite.');await cloudPost('/api/import',JSON.parse(await f.text()));location.reload()}catch(err){cloudStatus.textContent=err.message;e.target.value=''}});
 window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
@@ -361,7 +423,7 @@ window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
         menu('crypto','Cripto','<path d="M9 3v18m4-18v3m0 12v3M6 6h9a3 3 0 0 1 0 6H6m3 0h7a3 3 0 0 1 0 6H6"/>')
     ])
     sections=''.join((ROOT/'web'/name).read_text(encoding='utf-8') for name in ('wealth.html','entries.html','insights.html','crypto.html','alerts.html'))
-    scripts=''.join('<script>'+ (ROOT/'web'/name).read_text(encoding='utf-8')+'</script>' for name in ('wealth.js','cashflow.js','insights.js','crypto.js','alerts.js'))
+    scripts=''.join('<script>'+ (ROOT/'web'/name).read_text(encoding='utf-8')+'</script>' for name in ('wealth.js','cashflow.js','insights.js','crypto.js','alerts.js','push.js'))
     cash=(ROOT/'web/cashflow.html').read_text(encoding='utf-8')
     template=template.replace('<body>','<body data-pg="geral">',1)
     template=template.replace('</nav>',nav+'</nav>',1).replace('</main>',sections+'</main>',1)
@@ -398,7 +460,7 @@ def application(env,start):
                 raise Problem(401,'Acesso de agendamento não autorizado.')
             if path=='/api/cron/alerts':
                 result=refresh_alerts(c)
-                return respond(200,{'ok':True,'skipped':result.get('skipped',False),'delivery':result.get('delivery','none')})
+                return respond(200,{'ok':True,'skipped':result.get('skipped',False),'delivery':result.get('delivery','none'),**({'pushDelivery':result['pushDelivery']} if 'pushDelivery' in result else {})})
             result=bank_refresh(c,automatic=True)
             return respond(200,{'ok':True,'skipped':result.get('skipped',False)})
         site=env.get('HTTP_SEC_FETCH_SITE','')
@@ -421,7 +483,8 @@ def application(env,start):
                 n=secrets.token_urlsafe(24);return respond(200,login_html(n),'text/html; charset=utf-8',n)
             raise
         if method=='GET':
-            if path=='/api/health': return respond(200,{'ok':True,'mode':'cloud-private','version':'12'})
+            if path=='/api/health': return respond(200,{'ok':True,'mode':'cloud-private','version':'13'})
+            if path=='/api/push/config': return respond(200,push_center.config(load_state(c)['payload'].get('pushPrivate')))
             if path=='/api/alert-center':
                 return respond(200,{'alertCenter':load_state(c)['payload'].get('alertCenter',alert_center.default()),'telegramConfigured':telegram_configured()})
             if path=='/api/insights':
@@ -432,11 +495,11 @@ def application(env,start):
                 if period not in ('month','quarter','semester','year') or (month is not None and not re.fullmatch(r'20\d{2}-(0[1-9]|1[0-2])',month)): raise ValueError()
                 return respond(200,insights.build_insights(load_state(c)['payload'],month=month,period=period))
             if path in ('/','/index.html','/api/data','/api/export'):
-                payload=load_state(c)['payload']
+                payload={k:v for k,v in load_state(c)['payload'].items() if k!='pushPrivate'}
                 if path in ('/','/index.html'):
                     n=secrets.token_urlsafe(24);return respond(200,panel_html(payload,n),'text/html; charset=utf-8',n)
                 return respond(200,payload,extra=[('Content-Disposition','attachment; filename="assistente-financeiro.json"')] if path=='/api/export' else ())
-        if method=='POST' and path in ('/api/categories','/api/rules','/api/settings','/api/import','/api/sync','/api/wealth','/api/crypto','/api/crypto/settings','/api/crypto/history','/api/auto-sync','/api/category-override','/api/alerts/read','/api/entry-override','/api/alert-center/settings','/api/alert-center/check'):
+        if method=='POST' and path in ('/api/categories','/api/rules','/api/settings','/api/import','/api/sync','/api/wealth','/api/crypto','/api/crypto/settings','/api/crypto/history','/api/auto-sync','/api/category-override','/api/alerts/read','/api/entry-override','/api/alert-center/settings','/api/alert-center/check','/api/push/init','/api/push/register','/api/push/remove','/api/push/test'):
             return respond(200,mutate(c,path,read_body(env)))
         raise Problem(404,'Rota não encontrada.')
     except Problem as e: return respond(e.status,{'error':e.message})

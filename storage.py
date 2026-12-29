@@ -372,6 +372,9 @@ def validate_payload(payload: dict[str, Any]):
         if not isinstance(alerts,list) or len(alerts)>4000 or any(not isinstance(k,str) or not re.fullmatch(r'[0-9]{4}-[0-9]{2}:[a-f0-9]{16}',k) for k in alerts):
             raise ValueError('Avisos lidos inválidos')
         out['readAlerts']=list(dict.fromkeys(alerts))
+    if 'pushPrivate' in payload:
+        from push_center import validate as validate_push
+        out['pushPrivate']=validate_push(payload['pushPrivate'])
     if 'alertCenter' in payload:
         from alert_center import validate
         out['alertCenter']=validate(payload['alertCenter'])
@@ -404,7 +407,7 @@ def _write_payload(con, payload, *, preserve_rules=False):
         _setting(con,'wealth',json.dumps(payload['wealth'],ensure_ascii=False,allow_nan=False))
     elif not preserve_rules:
         con.execute("DELETE FROM settings WHERE key='wealth'")
-    for section in ('entries','bills','entriesCoverage','crypto','categoryOverrides','entryOverrides','readAlerts','autoSyncAt','alertCenter'):
+    for section in ('entries','bills','entriesCoverage','crypto','categoryOverrides','entryOverrides','readAlerts','autoSyncAt','alertCenter','pushPrivate'):
         if section in payload:
             _setting(con,section,json.dumps(payload[section],ensure_ascii=False,allow_nan=False))
         elif not preserve_rules:
@@ -454,7 +457,7 @@ def _export_payload(con):
     elif 'meta' in settings: out['meta']=money_cents(Decimal(settings['meta']),nonnegative=True)/100
     if 'sync_status' in settings: out['syncStatus']=json.loads(settings['sync_status'])
     if 'wealth' in settings: out['wealth']=json.loads(settings['wealth'])
-    for section in ('entries','bills','entriesCoverage','crypto','categoryOverrides','entryOverrides','readAlerts','autoSyncAt','alertCenter'):
+    for section in ('entries','bills','entriesCoverage','crypto','categoryOverrides','entryOverrides','readAlerts','autoSyncAt','alertCenter','pushPrivate'):
         if section in settings: out[section]=json.loads(settings[section])
     return out
 

@@ -6,14 +6,16 @@
       "includeFiles": "{web/**,data/demo.json}"
     }
   },
-  "crons": [
-    {
+  "schedules": {
+    "bank-sync": {
+      "schedule": "0 10 * * *",
       "path": "/api/cron/sync",
-      "schedule": "0 10 * * *"
+      "requestMethod": "GET"
     },
-    {
+    "alert-monitor": {
+      "schedule": "*/15 * * * *",
       "path": "/api/cron/alerts",
-      "schedule": "0 12 * * *"
+      "requestMethod": "GET"
     }
-  ]
+  }
 }
