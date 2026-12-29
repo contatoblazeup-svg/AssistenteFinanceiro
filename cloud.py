@@ -13,6 +13,7 @@ import storage
 import wealth
 import insights
 import crypto_watch
+import alert_center
 from pluggy_client import PluggyClient, PluggyError
 from sync_pluggy import sync_once
 
@@ -22,6 +23,8 @@ COOKIE = '__Host-finance'
 AUTO_INTERVAL=6*60*60
 PROVIDER_CHECK_INTERVAL=15*60
 SYNC_LOCK=Lock()
+ALERT_LOCK=Lock()
+ALERT_INTERVAL=300
 STATIC = {'/manifest.webmanifest': ('manifest.webmanifest','application/manifest+json'),
           '/sw.js': ('sw.js','application/javascript; charset=utf-8'),
           '/icons/icon-192.png': ('icons/icon-192.png','image/png'),
@@ -182,11 +185,56 @@ def bank_refresh(c, automatic=False):
     finally:
         SYNC_LOCK.release()
 
+
+def telegram_configured():
+    return bool(re.fullmatch(r'[0-9]{4,20}:[A-Za-z0-9_-]{20,100}',os.environ.get('ALERT_TELEGRAM_BOT_TOKEN',''))
+                and re.fullmatch(r'[0-9]{1,20}',os.environ.get('ALERT_TELEGRAM_CHAT_ID','')))
+
+def notify_telegram(count,c):
+    # Optional, private chat only. No financial values, wallet addresses or secrets in the message.
+    if not telegram_configured(): return 'not_configured'
+    try:
+        token=os.environ['ALERT_TELEGRAM_BOT_TOKEN']
+        body=json.dumps({'chat_id':os.environ['ALERT_TELEGRAM_CHAT_ID'],
+                         'text':f'Assistente Financeiro: {count} novo(s) alerta(s). Abra seu painel privado: {c["APP_ORIGIN"]}',
+                         'link_preview_options':{'is_disabled':True}}).encode()
+        req=Request('https://api.telegram.org/bot'+token+'/sendMessage',data=body,headers={'Content-Type':'application/json'},method='POST')
+        with build_opener(NoRedirect()).open(req,timeout=8) as r:
+            return 'sent' if json.loads(r.read(32_768)).get('ok') is True else 'failed'
+    except Exception: return 'failed'
+
+def refresh_alerts(c):
+    if not ALERT_LOCK.acquire(blocking=False):
+        return {'ok':True,'skipped':True,'alertCenter':load_state(c)['payload'].get('alertCenter',alert_center.default()),'telegramConfigured':telegram_configured()}
+    try:
+        row=load_state(c); payload=dict(row['payload'])
+        state=payload.get('alertCenter',alert_center.default())
+        now=datetime.now(timezone.utc)
+        if state['lastCheck'] and alert_center._fresh(state['lastCheck'],now,ALERT_INTERVAL/3600):
+            return {'ok':True,'skipped':True,'alertCenter':state,'telegramConfigured':telegram_configured()}
+        snapshot=alert_center.market_snapshot(payload)
+        state,n=alert_center.evaluate(payload,snapshot,now=now)
+        payload['alertCenter']=state
+        save_state(c,row,payload)
+        # Only the revision winner notifies; never send before durable commit. A provider error
+        # is not silently considered delivery. No automatic duplicate retry on ambiguous timeout.
+        delivery=notify_telegram(n,c) if n else 'none'
+        return {'ok':True,'alertCenter':state,'newCount':n,'telegramConfigured':telegram_configured(),'delivery':delivery}
+    finally: ALERT_LOCK.release()
+
 def mutate(c,path,body):
+    if path=='/api/alert-center/check':
+        if body: raise ValueError()
+        return refresh_alerts(c)
     if path in ('/api/sync','/api/auto-sync'):
         if body: raise ValueError()
         return bank_refresh(c,automatic=path=='/api/auto-sync')
     row=load_state(c)
+    if path=='/api/alert-center/settings':
+        payload=dict(row['payload'])
+        payload['alertCenter']=alert_center.edit(payload.get('alertCenter',alert_center.default()),body)
+        save_state(c,row,payload)
+        return {'ok':True,'alertCenter':payload['alertCenter'],'telegramConfigured':telegram_configured()}
     if path=='/api/category-override':
         if set(body)!={'id','category'} or not isinstance(body['id'],str): raise ValueError()
         tid=storage._id(body['id'],'ID da compra')
@@ -309,10 +357,11 @@ window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
         menu('patrimonio','Patrimônio','<path d="M3 20h18M5 16l5-5 4 3 6-8M15 6h5v5"/>'),
         menu('analise','Análise','<path d="M3 20h18M5 15l5-5 4 3 7-8M5 20v-2m5 2v-5m5 5v-3m5 3v-8"/>'),
         menu('relatorios','Relatórios','<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>'),
+        menu('alertas','Alertas inteligentes','<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/>'),
         menu('crypto','Cripto','<path d="M9 3v18m4-18v3m0 12v3M6 6h9a3 3 0 0 1 0 6H6m3 0h7a3 3 0 0 1 0 6H6"/>')
     ])
-    sections=''.join((ROOT/'web'/name).read_text(encoding='utf-8') for name in ('wealth.html','entries.html','insights.html','crypto.html'))
-    scripts=''.join('<script>'+ (ROOT/'web'/name).read_text(encoding='utf-8')+'</script>' for name in ('wealth.js','cashflow.js','insights.js','crypto.js'))
+    sections=''.join((ROOT/'web'/name).read_text(encoding='utf-8') for name in ('wealth.html','entries.html','insights.html','crypto.html','alerts.html'))
+    scripts=''.join('<script>'+ (ROOT/'web'/name).read_text(encoding='utf-8')+'</script>' for name in ('wealth.js','cashflow.js','insights.js','crypto.js','alerts.js'))
     cash=(ROOT/'web/cashflow.html').read_text(encoding='utf-8')
     template=template.replace('<body>','<body data-pg="geral">',1)
     template=template.replace('</nav>',nav+'</nav>',1).replace('</main>',sections+'</main>',1)
@@ -342,11 +391,14 @@ def application(env,start):
         c=config()
         if env.get('HTTP_HOST','').lower()!=urlsplit(c['APP_ORIGIN']).netloc:
             raise Problem(403,'Host não autorizado.')
-        if method=='GET' and path=='/api/cron/sync':
+        if method=='GET' and path in ('/api/cron/sync','/api/cron/alerts'):
             expected=os.environ.get('CRON_SECRET','')
             supplied=env.get('HTTP_AUTHORIZATION','')
             if len(expected)<16 or not hmac.compare_digest(supplied.encode(),('Bearer '+expected).encode()):
                 raise Problem(401,'Acesso de agendamento não autorizado.')
+            if path=='/api/cron/alerts':
+                result=refresh_alerts(c)
+                return respond(200,{'ok':True,'skipped':result.get('skipped',False),'delivery':result.get('delivery','none')})
             result=bank_refresh(c,automatic=True)
             return respond(200,{'ok':True,'skipped':result.get('skipped',False)})
         site=env.get('HTTP_SEC_FETCH_SITE','')
@@ -369,7 +421,9 @@ def application(env,start):
                 n=secrets.token_urlsafe(24);return respond(200,login_html(n),'text/html; charset=utf-8',n)
             raise
         if method=='GET':
-            if path=='/api/health': return respond(200,{'ok':True,'mode':'cloud-private','version':'11'})
+            if path=='/api/health': return respond(200,{'ok':True,'mode':'cloud-private','version':'12'})
+            if path=='/api/alert-center':
+                return respond(200,{'alertCenter':load_state(c)['payload'].get('alertCenter',alert_center.default()),'telegramConfigured':telegram_configured()})
             if path=='/api/insights':
                 q=parse_qs(env.get('QUERY_STRING',''),keep_blank_values=True,max_num_fields=2)
                 if set(q)-{'period','month'} or any(len(v)!=1 for v in q.values()): raise ValueError()
@@ -382,7 +436,7 @@ def application(env,start):
                 if path in ('/','/index.html'):
                     n=secrets.token_urlsafe(24);return respond(200,panel_html(payload,n),'text/html; charset=utf-8',n)
                 return respond(200,payload,extra=[('Content-Disposition','attachment; filename="assistente-financeiro.json"')] if path=='/api/export' else ())
-        if method=='POST' and path in ('/api/categories','/api/rules','/api/settings','/api/import','/api/sync','/api/wealth','/api/crypto','/api/crypto/settings','/api/crypto/history','/api/auto-sync','/api/category-override','/api/alerts/read','/api/entry-override'):
+        if method=='POST' and path in ('/api/categories','/api/rules','/api/settings','/api/import','/api/sync','/api/wealth','/api/crypto','/api/crypto/settings','/api/crypto/history','/api/auto-sync','/api/category-override','/api/alerts/read','/api/entry-override','/api/alert-center/settings','/api/alert-center/check'):
             return respond(200,mutate(c,path,read_body(env)))
         raise Problem(404,'Rota não encontrada.')
     except Problem as e: return respond(e.status,{'error':e.message})

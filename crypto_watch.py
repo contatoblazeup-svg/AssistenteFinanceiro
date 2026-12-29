@@ -618,3 +618,12 @@ def refresh(settings, *, request=None, config=None, quotes_only=False, alchemy_k
         wallets=[{'wallet':wf.result(),'aave':af.result()} for wf,af in watchers]
     return {'updatedAt':datetime.now(timezone.utc).isoformat(timespec='seconds'), 'quotes':q,'watchers':wallets,
             'quotesOnly':bool(quotes_only),'healthAlerts':health_alerts(settings,wallets)}
+
+
+def alert_snapshot(ids, wallets):
+    """Minimal independent monitor: just configured prices and Aave markets."""
+    config=_cg_config()
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        quotes=pool.submit(lambda:_cached(('alert-quotes',tuple(ids),config[2] if config else None),QUOTE_TTL,lambda:_quotes(ids,config,_request),True)) if ids else None
+        jobs=[pool.submit(lambda w=w:_cached(('aave',w['address'],tuple(w['networks']),w['aave']),WALLET_TTL,lambda:_aave(w,_request),True)) for w in wallets]
+        return {'quotes':quotes.result() if quotes else {'rows':[]},'aave':[j.result() for j in jobs]}

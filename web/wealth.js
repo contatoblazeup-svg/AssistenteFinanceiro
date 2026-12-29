@@ -16,8 +16,68 @@
   const value=(v,c)=>E('b','wealth-value',fmt(v,c));
   function panel(title){const box=E('section','card wealth-panel');box.append(E('h2','',title));return box}
   function grouped(rows,key){const map=new Map();for(const r of rows){const k=key(r);const a=map.get(k)||[];a.push(r);map.set(k,a)}return [...map].map(([name,rs])=>({name,v:sum(rs)})).sort((a,b)=>b.v-a.v)}
-  function metric(grid,name,v,c,extra){const card=E('section','card wealth-metric '+(extra||''));card.append(E('span','wealth-sub',name),E('strong','wealth-value',v===null?'Não informado':fmt(v,c)));grid.append(card)}
   function distribution(title,rows,key,c){const box=panel(title),values=grouped(rows,key),positive=values.reduce((s,g)=>s+Math.max(0,g.v),0);if(!values.length)box.append(E('p','wealth-note','Nenhuma posição com valor informado.'));for(const g of values){const row=E('div','wealth-line');row.append(E('span','',g.name+(positive>0&&g.v>=0?' · '+(g.v/positive*100).toLocaleString('pt-BR',{maximumFractionDigits:1})+'%':'')),value(g.v,c));if(positive>0&&g.v>=0){const tr=E('div','wealth-track'),fill=E('i','wealth-fill');fill.style.width=(g.v/positive*100)+'%';tr.append(fill);row.append(tr)}box.append(row)}return box}
+  // These summaries use only the currently observed records, not inferred card
+  // balances or external transfers. Dates use the same timezone as insights.py.
+  function monthSummary(data,today){
+    const month=today.slice(0,7),cards=new Set((data.contas||[]).filter(a=>a.cartao===true).map(a=>a.banco));
+    const invoices=(data.bills||[]).filter(b=>b.month===month&&b.currency==='BRL'&&cards.has(b.banco));
+    const known=invoices.filter(b=>finite(b.open));
+    const outstanding=known.length?totalBy(known,'open'):null;
+    const coveredBanks=new Set(known.map(b=>b.banco));
+    const currentBills=known.length>0&&known.length===invoices.length&&cards.size===coveredBanks.size
+      &&invoices.every(b=>b.state==='ok'&&b.updatedAt?.slice(0,10)>=today)
+      &&data.syncStatus?.state==='success';
+    const entries=(data.entries||[]).filter(e=>e.currency==='BRL'&&e.status==='POSTED'&&e.date?.slice(0,7)===month&&e.date<=today&&finite(e.amount)&&e.amount>0);
+    const external=entries.filter(e=>['income','external'].includes(data.entryOverrides?.[e.id]||e.kind));
+    const expenses=(data.txs||[]).filter(t=>finite(t.amount)&&(t.status||'POSTED')==='POSTED'&&t.date<=today&&(t.origem==='cartao'?t.fatura===month:t.origem==='conta'&&t.date?.slice(0,7)===month));
+    const cov=data.entriesCoverage||{},covered=!data.exemplo&&Array.isArray(data.entries)&&cov.state==='ok'&&cov.from<=month+'-01'&&cov.to>=today&&data.syncStatus?.state==='success';
+    const incoming=entries.length||covered?totalBy(external,'amount'):null;
+    const outgoing=expenses.length?totalBy(expenses,'amount'):null;
+    return {month,outstanding,currentBills,invoiceCount:invoices.length,knownCount:known.length,incoming,outgoing,covered,flow:finite(incoming)&&finite(outgoing)?(cents(incoming)-cents(outgoing))/100:null};
+  }
+  function overview(a,i,c,hasA,hasI,incomplete,data){
+    const host=E('div','wealth-overview'),grid=E('div','wealth-overview-metrics');
+    const cash=hasA?sum(a):null,invest=hasI?sum(i):null,assets=hasA||hasI?(cents(sum(a))+cents(sum(i)))/100:null;
+    const actual=c==='BRL'?monthSummary(data,new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date())):null;
+    const monthName=actual?new Intl.DateTimeFormat('pt-BR',{month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(actual.month+'-01T00:00:00Z')):'';
+    function card(title,n,desc,cls='',sign=false){
+      const el=E('section','card wealth-metric wealth-summary-card '+cls);el.append(E('span','wealth-kicker',title),colored(E('strong','wealth-value',fmt(n,c)),sign?n:0),E('p','wealth-note',desc));grid.append(el);return el
+    }
+    card('Ativos financeiros conhecidos',assets,incomplete||!hasA||!hasI?'Subtotal · cobertura incompleta':'Saldo de contas + investimentos líquidos','wealth-total');
+    card('Caixa disponível',cash,'Saldos bancários conhecidos','wealth-cash');
+    if(actual){
+      card('Faturas em aberto · '+monthName,actual.outstanding,actual.outstanding===null?'Sem valor oficial conciliado':(actual.currentBills?'Faturas oficiais conhecidas':'Subtotal conhecido · dados parciais ou anteriores'),'wealth-credit');
+      const f=card('Resultado observado · '+monthName,actual.flow,'Entradas externas menos despesas líquidas registradas','wealth-flow',true);
+      const stats=E('div','wealth-flow-stats');
+      stats.append(E('span','wealth-note wealth-value','Entradas: '+fmt(actual.incoming,c)),E('span','wealth-note wealth-value','Despesas: '+fmt(actual.outgoing,c)));
+      f.append(stats);f.append(E('small','wealth-state',(actual.covered?'Histórico consultado; ':'Cobertura parcial; ')+'não é fluxo de caixa bancário.'));
+    }else card('Investimentos · valor líquido',invest,'Posições conhecidas nesta moeda');
+    const chart=panel('Composição dos ativos');chart.classList.add('wealth-allocation-panel');
+    const layout=E('div','wealth-allocation-layout'),donut=E('div','wealth-donut'),hub=E('div','wealth-donut-hub');
+    const proportions=finite(cash)&&finite(invest)&&cash>=0&&invest>=0&&assets>0;
+    if(proportions){
+      const portion=cash/assets*100;
+      donut.style.background='conic-gradient(var(--wealth-cash-color) 0% '+portion+'%, var(--wealth-invest-color) '+portion+'% 100%)';
+    }else donut.classList.add('wealth-donut-empty');
+    hub.append(E('small','wealth-state','Total conhecido'),E('b','wealth-value',fmt(assets,c)));donut.append(hub);
+    const legend=E('div','wealth-allocation-legend');
+    for(const [title,amount,cls] of [['Saldo em contas',cash,'wealth-cash-dot'],['Investimentos líquidos',invest,'wealth-invest-dot']]){
+      const line=E('div','wealth-allocation-line'),name=E('div','wealth-allocation-name');name.append(E('i','wealth-dot '+cls),E('span','',title));
+      if(proportions)name.append(E('span','wealth-state wealth-value',pct(amount/assets*100)));
+      line.append(name,value(amount,c));legend.append(line);
+    }
+    layout.append(donut,legend);chart.append(layout);
+    if(!proportions)chart.append(E('p','wealth-note','Distribuição percentual indisponível com componentes negativos, nulos ou não informados.'));
+    if(incomplete)chart.append(E('p','wealth-note','A composição representa apenas os valores conhecidos.'));
+    if(actual){
+      const estimate=finite(assets)&&finite(actual.outstanding)?(cents(assets)-cents(actual.outstanding))/100:null;
+      const net=E('div','wealth-net');net.append(E('div','wealth-net-head','Patrimônio após faturas conhecidas'),colored(E('strong','wealth-value',fmt(estimate,c)),estimate),E('p','wealth-note','Estimativa dos ativos conhecidos menos faturas conciliadas em aberto de '+monthName+'. Não inclui outras dívidas, faturas de outros meses ou posições cripto externas.'));
+      if(estimate===null)net.append(E('p','wealth-note','Sem dados suficientes para calcular este subtotal.'));
+      chart.append(net);
+    }
+    host.append(grid,chart);return host;
+  }
   // Cenário nominal constante: sem aportes, custos, impostos ou inflação.
   function projectValue(initial,annual,years){return initial*Math.pow(1+annual/100,years)}
   const projectionSettings=new Map();
@@ -54,7 +114,7 @@
     if(incomplete)root.append(E('p','wealth-note wealth-warning','Os totais são parciais ou incluem dados anteriores. Valores não informados e IDs duplicados não são somados.'));
     const currencies=[...new Set([...allRows.accounts,...allRows.investments].map(r=>r.currency))].sort((a,b)=>a==='BRL'?-1:b==='BRL'?1:a.localeCompare(b));
     if(!currencies.length){const empty=panel('Sem valores retornados');empty.append(E('p','wealth-note','Confira a cobertura de cada instituição. Não há valores suficientes para calcular o patrimônio.'));root.append(empty)}
-    for(const c of currencies){const a=allRows.accounts.filter(r=>r.currency===c),i=allRows.investments.filter(r=>r.currency===c);const completeA=items.every(x=>x.accounts.state==='ok'),completeI=items.every(x=>x.investments.state==='ok');const hasA=a.length>0||completeA,hasI=i.length>0||completeI;const grid=E('div','wealth-grid');root.append(E('h2','wealth-currency',c+(incomplete?' · valores conhecidos':'')));metric(grid,'Saldo bancário disponível',hasA?sum(a):null,c);metric(grid,'Investimentos · valor líquido',hasI?sum(i):null,c);metric(grid,'Patrimônio financeiro'+(incomplete?' parcial':''),hasA||hasI?sum(a)+sum(i):null,c,'wealth-total');root.append(grid);root.append(projection(i,c));
+    for(const c of currencies){const a=allRows.accounts.filter(r=>r.currency===c),i=allRows.investments.filter(r=>r.currency===c);const completeFor=kind=>items.every(x=>x[kind].state==='ok'&&x[kind].rows.every(r=>r.currency&&(r.currency!==c||finite(r.balance))));const completeA=completeFor('accounts'),completeI=completeFor('investments');const hasA=a.length>0||completeA,hasI=i.length>0||completeI;root.append(E('h2','wealth-currency',c+(incomplete?' · valores conhecidos':'')));root.append(overview(a,i,c,hasA,hasI,incomplete,window.__DADOS||{}));root.append(projection(i,c));
       const cols=E('div','wealth-duo');cols.append(distribution('Saldo disponível por banco',a,r=>r.bank,c),distribution('Investimentos por instituição',i,r=>r.bank,c),distribution('Investimentos por tipo de ativo',i,r=>type[r.type]||r.type,c));
       const income=panel('Desempenho das posições');
       const original=i.filter(r=>finite(r.original));
@@ -105,7 +165,7 @@
       table.append(tbody);wrap.append(table);details.append(wrap);inv.append(details);
     }
     if(!groups.size)inv.append(E('p','wealth-note','Nenhum investimento retornado. Confira a cobertura abaixo.'));root.append(inv);
-    const coverage=panel('Cobertura das conexões');for(const item of items){const line=E('div','wealth-line'),name=E('span','',item.name),details=E('span','wealth-state','Saldo: '+state[item.accounts.state]+' · Investimentos: '+state[item.investments.state]+(item.accounts.lastSuccessAt?' · saldo consultado '+day(item.accounts.lastSuccessAt):'')+(item.investments.lastSuccessAt?' · carteira consultada '+day(item.investments.lastSuccessAt):''));line.append(name,details);coverage.append(line)}root.append(coverage,E('p','wealth-note wealth-foot','Patrimônio = saldo bancário disponível + valor líquido dos investimentos conhecidos, por moeda, sem conversão cambial. Não inclui cartões, dívidas ou bens não conectados. Alguns bancos podem apresentar sobreposição entre saldo e aplicações automáticas; confirme a composição na instituição.'));
+    const coverage=panel('Cobertura das conexões');for(const item of items){const line=E('div','wealth-line'),name=E('span','',item.name),details=E('span','wealth-state','Saldo: '+state[item.accounts.state]+' · Investimentos: '+state[item.investments.state]+(item.accounts.lastSuccessAt?' · saldo consultado '+day(item.accounts.lastSuccessAt):'')+(item.investments.lastSuccessAt?' · carteira consultada '+day(item.investments.lastSuccessAt):''));line.append(name,details);coverage.append(line)}root.append(coverage,E('p','wealth-note wealth-foot','Ativos financeiros = saldo bancário disponível + valor líquido dos investimentos conhecidos, por moeda, sem conversão cambial. A estimativa após faturas deduz somente valores conciliados do mês atual, sem outras dívidas ou bens não conectados. O resultado observado usa lançamentos por mês de fatura ou data da conta, sem transferências internas, investimentos, entradas de origem incerta ou estornos como renda. Alguns bancos podem apresentar sobreposição entre saldo e aplicações automáticas; confirme a composição na instituição.'));
   }
   render(window.__DADOS?.wealth);window.addEventListener('af-data',()=>{if(window.__DADOS?.wealth)render(window.__DADOS.wealth)});btn.addEventListener('click',async()=>{btn.disabled=true;message.textContent='Consultando conexões autorizadas…';try{const result=await cloudPost('/api/wealth',{});window.__DADOS.wealth=result.wealth;render(result.wealth)}catch(e){message.textContent=e.message}finally{btn.disabled=false}});
   const hide=document.getElementById('wealth-hide');const updateHide=()=>{hide.textContent=document.body.classList.contains('ocultar')?'Mostrar valores':'Ocultar valores'};updateHide();hide.addEventListener('click',()=>{document.body.classList.toggle('ocultar');try{localStorage.setItem('ctrl-ocultar',document.body.classList.contains('ocultar')?'1':'0')}catch{}updateHide()});

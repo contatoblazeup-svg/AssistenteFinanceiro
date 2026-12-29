@@ -175,7 +175,7 @@
   }catch(err){status(err.message)}});
   const hide=$('cw-hide'),updateHide=()=>hide.textContent=document.body.classList.contains('ocultar')?'Mostrar valores':'Ocultar valores';updateHide();hide.addEventListener('click',()=>{document.body.classList.toggle('ocultar');try{localStorage.setItem('ctrl-ocultar',document.body.classList.contains('ocultar')?'1':'0')}catch{}updateHide()});
   // Analytics: no fabricated observations; historical scenarios use fixed current units.
-  let analyticsDays=30,analyticsSelected=null,analyticsHistory=null,analyticsSequence=0,analyticsLoading=false,analyticsAutoAttempt=false;
+  let analyticsDays=30,analyticsSelected=null,analyticsHistory=null,analyticsSequence=0,analyticsLoading=false,analyticsAutoAttempt=false,analyticsPnlMode='usd';
   const caPalette=['#a69bff','#42d5b3','#f4bf72','#77a9ff','#f19bb8','#b7d47d','#56c5d9','#db9df4','#667592'];
   const caVisible=()=>!document.querySelector('[data-cw-view="analytics"]').hidden;
   const category=id=>({bitcoin:'Bitcoin',ethereum:'Redes de camada 1',solana:'Redes de camada 1',binancecoin:'Redes de camada 1','internet-computer':'Redes de camada 1',cardano:'Redes de camada 1',avalanche:'Redes de camada 1','avalanche-2':'Redes de camada 1',algorand:'Redes de camada 1',celestia:'Infraestrutura',chainlink:'Infraestrutura',arweave:'Infraestrutura',arbitrum:'Camada 2',optimism:'Camada 2','polygon-ecosystem-token':'Camada 2',pendle:'DeFi',aave:'DeFi','lido-dao':'DeFi',uniswap:'DeFi',gmx:'DeFi',sushi:'DeFi','curve-dao-token':'DeFi',tether:'Stablecoins','usd-coin':'Stablecoins',dai:'Stablecoins',pepe:'Memecoins',bonk:'Memecoins',dogecoin:'Memecoins'}[id]||'Outros / não classificados');
@@ -188,8 +188,11 @@
     $('ca-metrics').replaceChildren(caMetric('Saldo atual',known.length?fmt(total):'—',known.length+'/'+rows.length+' posições com preço'),caMetric('Variação estimada 24h',changes.length?fmt(change):'—',changes.length?`${pct(old>0?change/old*100:null)} · ${changes.length}/${rows.length} posições · unidades atuais`:'Sem cotações comparáveis',change<0?'cw-neg':'cw-pos'),caMetric('Lucro / prejuízo não realizado',fmt(pnl),covered.length?`${covered.length}/${rows.length} posições com custo e preço · ${pct(cost>0?pnl/cost*100:null)} sobre custo`:'Informe o custo das posições em Minha carteira',pnl<0?'cw-neg':'cw-pos'),caMetric('Maior impacto 24h',best?asset(best.id,map.get(best.id)).symbol:'—',best?fmt(best.delta)+' · estimado':'Sem dados'));
     const sorted=known.filter(r=>r.usd>0).sort((a,b)=>b.usd-a.usd);const assets=sorted.map(r=>({name:r.symbol,usd:r.usd}));caAllocation($('ca-allocation'),assets,total,true,known.length,rows.length);const categories=new Map();for(const r of sorted)categories.set(category(r.id),(categories.get(category(r.id))||0)+r.usd);caAllocation($('ca-category'),[...categories].map(([name,usd])=>({name,usd})).sort((a,b)=>b.usd-a.usd),total,false,known.length,rows.length);
     if(!caVisible())return;
-    if(settings.holdings.length&&!snapshot){$('ca-status').textContent='Aguardando cotações para selecionar as maiores posições.';return}
-    const controls=$('ca-coins'),candidates=caSelection();
+    if(settings.holdings.length&&!snapshot){$('ca-status').textContent='Aguardando cotações para selecionar as maiores posições.';$('ca-coverage').textContent='';return}
+    const controls=$('ca-coins'),candidates=caSelection();$('ca-top').textContent=rows.length?'Selecionar maiores posições':'Selecionar principais ativos';
+    const selected=rows.filter(r=>analyticsSelected.includes(r.id)),selectedKnown=selected.filter(r=>finite(r.usd)),selectedValue=selectedKnown.reduce((sum,r)=>sum+r.usd,0);
+    $('ca-coverage').textContent=rows.length?(analyticsSelected.length+' ativos selecionados · '+selectedKnown.length+' posições com cotação · '+(total>0?(selectedValue/total*100).toLocaleString('pt-BR',{maximumFractionDigits:1})+'% do valor conhecido da carteira':'cobertura em valor indisponível')+'. Os gráficos não são o histórico integral da carteira.'):analyticsSelected.length+' ativos de mercado selecionados. Cadastre suas posições para simular a evolução da carteira.';
+
     // Leave the active checkbox alone during an unrelated quote update.
     if(controls.dataset.signature!==candidates.map(x=>x.id).join(',')+'|'+analyticsSelected.join(',')){
       controls.dataset.signature=candidates.map(x=>x.id).join(',')+'|'+analyticsSelected.join(',');controls.replaceChildren();
@@ -197,19 +200,103 @@
       for(const id of analyticsSelected){const a=candidates.find(x=>x.id===id);if(!a)continue;const label=E('label','ca-coin'),ck=E('input');ck.type='checkbox';ck.checked=true;label.append(ck,E('span','',a.symbol));ck.addEventListener('change',()=>{analyticsSelected=analyticsSelected.filter(x=>x!==id);invalidateHistory();renderAnalytics()});controls.append(label)}
       chosen.disabled=analyticsSelected.length>=5;chosen.addEventListener('change',()=>{if(chosen.value&&analyticsSelected.length<5){analyticsSelected.push(chosen.value);invalidateHistory();renderAnalytics()}});controls.append(chosen)
     }
+    if(analyticsHistory&&!document.activeElement?.matches('.ca-chart canvas'))drawAnalyticsHistory();
     if(!analyticsHistory&&!analyticsLoading&&!analyticsAutoAttempt&&analyticsSelected.length&&document.querySelector('[data-cw-view="analytics"] details[data-cw-history][open]')){analyticsAutoAttempt=true;loadHistory()}
   }
-  function caAllocation(root,rows,total,ring,known,count){root.replaceChildren();if(!rows.length||total<=0){empty(root,'Aguardando posições com cotação em USD.');return}const main=rows.slice(0,8);if(rows.length>8)main.push({name:'Demais ativos',usd:rows.slice(8).reduce((a,b)=>a+b.usd,0)});let offset=0;const segments=main.map((r,i)=>{const start=offset;offset+=r.usd/total*100;return {r,c:caPalette[i%caPalette.length],start,part:r.usd/total*100,end:offset}});if(ring){const n=E('div','ca-ring cw-value'),inner=E('div','ca-ring-inner');inner.append(E('b','',fmt(total)),E('small','cw-note','Valor conhecido'));n.append(inner);n.style.background='conic-gradient('+segments.map(s=>`${s.c} ${s.start}% ${s.end}%`).join(',')+')';root.append(n)}else{const n=E('div','ca-stacked cw-value');for(const s of segments){const i=E('i');i.style.background=s.c;i.style.width=s.part+'%';n.append(i)}root.append(n)}const legend=E('div','ca-list');for(const s of segments){const row=E('div','ca-list-row'),dot=E('i','ca-key');dot.style.background=s.c;row.append(dot,E('span','',s.r.name),E('b','cw-value',s.part.toLocaleString('pt-BR',{maximumFractionDigits:2})+'%'));legend.append(row)}root.append(legend);if(rows.length>8){const detail=E('details','ca-extra'),l=E('div','ca-list');detail.append(E('summary','','Ver demais ativos'));for(const r of rows.slice(8)){const row=E('div','ca-list-row');row.append(E('span'),E('span','',r.name),E('b','cw-value',(r.usd/total*100).toLocaleString('pt-BR',{maximumFractionDigits:2})+'%'));l.append(row)}detail.append(l);root.append(detail)}root.append(E('p','cw-note',known+'/'+count+' posições com preço; percentuais sobre valores conhecidos.'))}
+  function caAllocation(root,rows,total,ring,known,count){
+    const wasOpen=root.querySelector('.ca-extra')?.open===true;root.replaceChildren();
+    if(!rows.length||total<=0){empty(root,'Aguardando posições com cotação em USD.');return}
+    const main=rows.slice(0,8);if(rows.length>8)main.push({name:'Demais ativos',usd:rows.slice(8).reduce((a,b)=>a+b.usd,0)});
+    let offset=0;const segments=main.map((r,i)=>{const start=offset;offset+=r.usd/total*100;return {r,c:caPalette[i%caPalette.length],start,part:r.usd/total*100,end:offset}});
+    const layout=ring?E('div','ca-donut-layout'):root;if(ring)root.append(layout);
+    if(ring){
+      const n=E('div','ca-ring cw-value'),inner=E('div','ca-ring-inner');inner.append(E('b','',fmt(total)),E('small','cw-note','Valor conhecido'));n.append(inner);
+      n.style.background='conic-gradient('+segments.map(s=>`${s.c} ${s.start}% ${s.end}%`).join(',')+')';layout.append(n)
+    }else{
+      const n=E('div','ca-stacked cw-value');for(const s of segments){const i=E('i');i.style.background=s.c;i.style.width=s.part+'%';n.append(i)}layout.append(n)
+    }
+    function allocationRow(r,c,part){
+      const row=E('div','ca-list-row'),dot=E('i','ca-key'),values=E('span','ca-alloc-number cw-value');dot.style.background=c;
+      values.append(E('b','',part.toLocaleString('pt-BR',{maximumFractionDigits:2})+'%'),E('small','',fmt(r.usd)));
+      row.append(dot,E('span','',r.name),values);return row
+    }
+    const legend=E('div','ca-list');for(const s of segments)legend.append(allocationRow(s.r,s.c,s.part));layout.append(legend);
+    if(rows.length>8){const detail=E('details','ca-extra'),l=E('div','ca-list');detail.open=wasOpen;detail.append(E('summary','','Ver demais ativos ('+(rows.length-8)+')'));for(const r of rows.slice(8))l.append(allocationRow(r,caPalette[8],r.usd/total*100));detail.append(l);root.append(detail)}
+    root.append(E('p','cw-note',known+'/'+count+' posições com preço; percentuais sobre valores conhecidos.'))
+  }
   function invalidateHistory(){analyticsSequence++;analyticsHistory=null;analyticsLoading=false;$('ca-refresh').disabled=false;$('ca-status').textContent='Seleção alterada: consulte o histórico.';drawAnalyticsHistory()}
   async function loadHistory(){if(analyticsLoading||!analyticsSelected?.length)return;const seq=++analyticsSequence;analyticsLoading=true;$('ca-refresh').disabled=true;$('ca-status').textContent='Consultando histórico do CoinGecko…';try{const r=await cloudPost('/api/crypto/history',{ids:analyticsSelected.slice(),days:analyticsDays});if(seq!==analyticsSequence)return;analyticsHistory=r.history;$('ca-status').textContent=(analyticsHistory.note||'Histórico consultado.')+(analyticsHistory.updatedAt?' · '+stamp(analyticsHistory.updatedAt):'');drawAnalyticsHistory()}catch(e){if(seq===analyticsSequence){analyticsHistory=null;$('ca-status').textContent=e.message||'Histórico indisponível.';drawAnalyticsHistory()}}finally{if(seq===analyticsSequence){analyticsLoading=false;$('ca-refresh').disabled=busy}}}
   $('ca-refresh').addEventListener('click',loadHistory);
   document.querySelectorAll('[data-ca-days]').forEach(b=>b.addEventListener('click',()=>{analyticsDays=Number(b.dataset.caDays);document.querySelectorAll('[data-ca-days]').forEach(x=>{x.classList.toggle('on',x===b);x.setAttribute('aria-pressed',String(x===b))});invalidateHistory();if(analyticsSelected?.length)loadHistory()}));
+  $('ca-top').addEventListener('click',()=>{analyticsSelected=caCandidates().slice(0,5).map(v=>v.id);invalidateHistory();renderAnalytics()});
+  document.querySelectorAll('[data-ca-pnl]').forEach(b=>b.addEventListener('click',()=>{analyticsPnlMode=b.dataset.caPnl;document.querySelectorAll('[data-ca-pnl]').forEach(x=>{x.classList.toggle('on',x===b);x.setAttribute('aria-pressed',String(x===b))});drawAnalyticsHistory()}));
   const historyCharts=new Map();
-  function plot(root,series,format,note){root.replaceChildren();historyCharts.delete(root);if(!series.length||!series.some(s=>s.points.length>1)){empty(root,note||'Histórico suficiente não disponível.');return}const canvas=E('canvas','cw-value');canvas.setAttribute('role','img');canvas.setAttribute('aria-label',series.map(s=>s.name+': '+format(s.points.at(-1)[1])).join('; '));root.append(canvas);const legend=E('div','ca-legend');for(const s of series){const item=E('span','cw-value'),dot=E('i');dot.style.background=s.color;item.append(dot,E('span','',s.name+' · '+format(s.points.at(-1)[1])));legend.append(item)}root.append(legend);if(note)root.append(E('p','cw-note',note));historyCharts.set(root,{canvas,series,format});drawPlot(canvas,series,format)}
-  function drawPlot(canvas,series,format){const rect=canvas.getBoundingClientRect();if(rect.width<50)return;const d=Math.min(2,window.devicePixelRatio||1),w=rect.width,h=rect.height;canvas.width=Math.round(w*d);canvas.height=Math.round(h*d);const ctx=canvas.getContext('2d');ctx.scale(d,d);const points=series.flatMap(s=>s.points),xs=points.map(p=>p[0]),ys=points.map(p=>p[1]);const first=Math.min(...xs),last=Math.max(...xs);let lo=Math.min(...ys),hi=Math.max(...ys);const pad=(hi-lo)*.12||Math.max(Math.abs(hi)*.03,.1);lo-=pad;hi+=pad;const left=w<400?63:80,right=w-10,top=8,bottom=h-25,X=t=>left+(t-first)/Math.max(1,last-first)*(right-left),Y=v=>bottom-(v-lo)/(hi-lo)*(bottom-top);ctx.font='10px system-ui';ctx.textBaseline='middle';ctx.fillStyle='#aeb9d0';ctx.strokeStyle='#2b3652';ctx.lineWidth=1;for(let i=0;i<=4;i++){const v=lo+(hi-lo)*i/4,y=Y(v);ctx.beginPath();ctx.moveTo(left,y);ctx.lineTo(right,y);ctx.stroke();ctx.textAlign='right';ctx.fillText(format(v),left-6,y)}ctx.textBaseline='top';for(let i=0;i<4;i++){const t=first+(last-first)*i/3,x=X(t);ctx.textAlign=i===0?'left':i===3?'right':'center';ctx.fillText(new Date(t).toLocaleString('pt-BR',analyticsDays===1?{hour:'2-digit',minute:'2-digit'}:{day:'2-digit',month:'2-digit'}),x,bottom+7)}for(const s of series){if(s.points.length<2)continue;ctx.beginPath();s.points.forEach(([t,v],i)=>i?ctx.lineTo(X(t),Y(v)):ctx.moveTo(X(t),Y(v)));ctx.strokeStyle=s.color;ctx.lineWidth=2;ctx.stroke();if(series.length===1){ctx.lineTo(X(s.points.at(-1)[0]),bottom);ctx.lineTo(X(s.points[0][0]),bottom);ctx.closePath();const g=ctx.createLinearGradient(0,top,0,bottom);g.addColorStop(0,s.color+'55');g.addColorStop(1,s.color+'00');ctx.fillStyle=g;ctx.fill()}}}
-  function scenario(rows,positions,profit=false){const eligible=positions.filter(h=>rows.some(r=>r.id===h.id&&r.points.length>1)&&(!profit||finite(h.costUsd)));if(!eligible.length)return {points:[],count:0};const step=analyticsDays===1?300000:analyticsDays<=90?3600000:86400000,maps=eligible.map(h=>{const m=new Map();for(const [t,p] of rows.find(r=>r.id===h.id).points)m.set(Math.floor(t/step)*step,p*h.quantity-(profit?h.costUsd:0));return m});const points=[...maps[0]].filter(([t])=>maps.every(m=>m.has(t))).map(([t])=>[t,maps.reduce((a,m)=>a+m.get(t),0)]).sort((a,b)=>a[0]-b[0]);return {points,count:eligible.length}}
-  function drawAnalyticsHistory(){if(!caVisible())return;const r=analyticsHistory?.rows||[],positions=settings.holdings.filter(h=>analyticsSelected?.includes(h.id));const history=r.filter(x=>Array.isArray(x.points)&&x.points.length>1);const compare=history.filter(x=>x.points[0][1]>0).map((x,i)=>({name:asset(x.id,prices().get(x.id)).symbol,color:caPalette[i%caPalette.length],points:x.points.map(([t,p])=>[t,(p/x.points[0][1]-1)*100])}));const ev=scenario(history,positions),pl=scenario(history,positions,true);plot($('ca-evolution'),ev.points.length>1?[{name:'Valor simulado',color:'#71ddba',points:ev.points}]:[],fmt,ev.points.length>1?`${ev.count}/${positions.length} posições selecionadas com histórico alinhado. Quantidades de hoje, sem transações.`:'Sem histórico alinhado das posições selecionadas. Cadastre as quantidades e consulte.');plot($('ca-profit'),pl.points.length>1?[{name:'P/L simulado',color:pl.points.at(-1)[1]<0?'#ff9da7':'#71ddba',points:pl.points}]:[],fmt,pl.points.length>1?`${pl.count}/${positions.length} posições selecionadas com custo e histórico. Não é P/L realizado.`:'Informe o custo total em USD em Minha carteira para calcular o resultado das posições.');plot($('ca-comparison'),compare,pct,compare.length?'Comparação de preço em USD, '+compare.length+'/'+(analyticsSelected?.length||0)+' ativos com histórico.':'Consulte o histórico para comparar os ativos.')}
-  function redrawVisibleHistory(){if(caVisible())for(const {canvas,series,format} of historyCharts.values())drawPlot(canvas,series,format)}
+  const fmtDate=t=>new Date(t).toLocaleString('pt-BR',analyticsDays===1?{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}:{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
+  const compactMoney=x=>new Intl.NumberFormat('pt-BR',{style:'currency',currency:'USD',notation:Math.abs(x)>=1000?'compact':'standard',maximumFractionDigits:Math.abs(x)>=1000?1:2}).format(x);
+  const compactPct=x=>x.toLocaleString('pt-BR',{notation:Math.abs(x)>=1000?'compact':'standard',maximumFractionDigits:1})+'%';
+  function nearestPoint(points,t){
+    if(!points.length||t<points[0][0]||t>points.at(-1)[0])return null;
+    let lo=0,hi=points.length-1;while(lo<hi){const mid=(lo+hi)>>1;if(points[mid][0]<t)lo=mid+1;else hi=mid}
+    return lo>0&&t-points[lo-1][0]<=points[lo][0]-t?points[lo-1]:points[lo]
+  }
+  function plot(root,series,format,note,axisFormat=compactMoney){
+    root.replaceChildren();historyCharts.delete(root);if(!series.length||!series.some(s=>s.points.length>1)){empty(root,note||'Histórico suficiente não disponível.');return}
+    const canvas=E('canvas','cw-value');canvas.tabIndex=0;canvas.setAttribute('role','img');
+    canvas.setAttribute('aria-label','Gráfico histórico: '+series.map(s=>s.name).join(', ')+'. Use as setas esquerda e direita, Home ou End para consultar os pontos.');
+    if(series.length===1){const s=series[0],end=s.points.at(-1)[1],start=s.points[0][1],summary=E('div','ca-chart-summary cw-value',format(end));summary.append(E('small','',s.name+' · último ponto em '+fmtDate(s.points.at(-1)[0])+' · variação no período: '+(format===pct?pct(end-start).replace('%',' p.p.'):format(end-start))));root.append(summary)}
+    root.append(canvas);
+    const readout=E('div','ca-chart-readout cw-value');readout.setAttribute('role','status');readout.setAttribute('aria-live','polite');root.append(readout);
+    const legend=E('div','ca-legend');for(const s of series){const item=E('span','cw-value'),dot=E('i');dot.style.background=s.color;item.append(dot,E('span','',s.name));legend.append(item)}root.append(legend);
+    if(note)root.append(E('p','cw-note',note));
+    const timestamps=[...new Set(series.flatMap(s=>s.points.map(p=>p[0])))].sort((a,b)=>a-b);
+    const chart={canvas,series,format,axisFormat,readout,timestamps,selected:timestamps.length-1,active:false,geometry:null};
+    historyCharts.set(root,chart);
+    function show(index,active=true,keyboard=false){chart.selected=Math.max(0,Math.min(timestamps.length-1,index));chart.active=active;readout.setAttribute('aria-live',keyboard?'polite':'off');updateReadout(chart);drawPlot(chart)}
+    function pointer(e){const g=chart.geometry;if(!g)return;const rect=canvas.getBoundingClientRect(),x=e.clientX-rect.left,t=g.first+(Math.max(g.left,Math.min(g.right,x))-g.left)/(g.right-g.left)*(g.last-g.first);let lo=0,hi=timestamps.length-1;while(lo<hi){const mid=(lo+hi)>>1;if(timestamps[mid]<t)lo=mid+1;else hi=mid}if(lo>0&&Math.abs(t-timestamps[lo-1])<=Math.abs(timestamps[lo]-t))lo--;if(!chart.active||lo!==chart.selected)show(lo)}
+    canvas.addEventListener('pointermove',pointer);canvas.addEventListener('pointerdown',pointer);
+    canvas.addEventListener('pointerleave',()=>{if(document.activeElement!==canvas)show(timestamps.length-1,false)});
+    canvas.addEventListener('focus',()=>show(chart.selected,true,true));
+    canvas.addEventListener('blur',()=>show(timestamps.length-1,false));
+    canvas.addEventListener('keydown',e=>{const directions={ArrowLeft:chart.selected-1,ArrowRight:chart.selected+1,Home:0,End:timestamps.length-1};if(Object.hasOwn(directions,e.key)){e.preventDefault();show(directions[e.key],true,true)}});
+    updateReadout(chart);drawPlot(chart)
+  }
+  function updateReadout(chart){
+    const t=chart.timestamps[chart.selected],date=E('time','',fmtDate(t)),values=E('div','ca-reading-list');
+    date.dateTime=new Date(t).toISOString();
+    for(const s of chart.series){const p=nearestPoint(s.points,t);if(!p)continue;const item=E('span'),dot=E('i','ca-key');dot.style.background=s.color;item.append(dot,E('span','',s.name),E('strong','',chart.format(p[1])));if(p[0]!==t)item.append(E('small','cw-note','('+fmtDate(p[0])+')'));values.append(item)}
+    chart.readout.replaceChildren(date,values)
+  }
+  function drawPlot(chart){
+    const {canvas,series,axisFormat}=chart,rect=canvas.getBoundingClientRect();if(rect.width<50||rect.height<50)return;
+    const d=Math.min(2,window.devicePixelRatio||1),w=rect.width,h=rect.height;canvas.width=Math.round(w*d);canvas.height=Math.round(h*d);const ctx=canvas.getContext('2d');if(!ctx)return;ctx.scale(d,d);
+    const points=series.flatMap(s=>s.points),xs=points.map(p=>p[0]),ys=points.map(p=>p[1]);const first=Math.min(...xs),last=Math.max(...xs);let lo=Math.min(...ys),hi=Math.max(...ys);
+    const pad=(hi-lo)*.12||Math.max(Math.abs(hi)*.03,.1);lo-=pad;hi+=pad;
+    ctx.font='10px system-ui';const left=Math.min(w*.3,Math.max(52,...[lo,hi].map(v=>ctx.measureText(axisFormat(v)).width+11))),right=w-8,top=12,bottom=h-27;
+    const X=t=>left+(t-first)/Math.max(1,last-first)*(right-left),Y=v=>bottom-(v-lo)/(hi-lo)*(bottom-top);chart.geometry={left,right,first,last};
+    ctx.textBaseline='middle';ctx.fillStyle='#aeb9d0';ctx.strokeStyle='#2b3652';ctx.lineWidth=1;
+    for(let i=0;i<=4;i++){const v=lo+(hi-lo)*i/4,y=Y(v);ctx.beginPath();ctx.moveTo(left,y);ctx.lineTo(right,y);ctx.stroke();ctx.textAlign='right';ctx.fillText(axisFormat(v),left-6,y,left-7)}
+    ctx.textBaseline='top';for(let i=0;i<4;i++){const t=first+(last-first)*i/3,x=X(t);ctx.textAlign=i===0?'left':i===3?'right':'center';ctx.fillText(new Date(t).toLocaleString('pt-BR',analyticsDays===1?{hour:'2-digit',minute:'2-digit'}:{day:'2-digit',month:'2-digit'}),x,bottom+8)}
+    if(lo<0&&hi>0){ctx.beginPath();ctx.strokeStyle='#596984';ctx.setLineDash([3,3]);ctx.moveTo(left,Y(0));ctx.lineTo(right,Y(0));ctx.stroke();ctx.setLineDash([])}
+    for(const s of series){if(s.points.length<2)continue;ctx.beginPath();s.points.forEach(([t,v],i)=>i?ctx.lineTo(X(t),Y(v)):ctx.moveTo(X(t),Y(v)));
+      if(series.length===1){ctx.lineTo(X(s.points.at(-1)[0]),bottom);ctx.lineTo(X(s.points[0][0]),bottom);ctx.closePath();const g=ctx.createLinearGradient(0,top,0,bottom);g.addColorStop(0,s.color+'44');g.addColorStop(1,s.color+'00');ctx.fillStyle=g;ctx.fill();ctx.beginPath();s.points.forEach(([t,v],i)=>i?ctx.lineTo(X(t),Y(v)):ctx.moveTo(X(t),Y(v)))}
+      ctx.strokeStyle=s.color;ctx.lineWidth=2;ctx.lineJoin='round';ctx.stroke()
+    }
+    if(chart.active){const t=chart.timestamps[chart.selected],x=X(t);ctx.beginPath();ctx.strokeStyle='#aeb9d0';ctx.lineWidth=1;ctx.setLineDash([4,3]);ctx.moveTo(x,top);ctx.lineTo(x,bottom);ctx.stroke();ctx.setLineDash([]);
+      for(const s of series){const p=nearestPoint(s.points,t);if(!p)continue;ctx.beginPath();ctx.fillStyle=s.color;ctx.strokeStyle='#141a2c';ctx.arc(X(p[0]),Y(p[1]),4,0,Math.PI*2);ctx.fill();ctx.stroke()}
+    }
+  }
+  function scenario(rows,positions,profit=false){const eligible=positions.filter(h=>rows.some(r=>r.id===h.id&&r.points.length>1)&&(!profit||finite(h.costUsd)));if(!eligible.length)return {points:[],count:0,ids:[],cost:null};const step=analyticsDays===1?300000:analyticsDays<=90?3600000:86400000,maps=eligible.map(h=>{const m=new Map();for(const [t,p] of rows.find(r=>r.id===h.id).points)m.set(Math.floor(t/step)*step,p*h.quantity-(profit?h.costUsd:0));return m});const points=[...maps[0]].filter(([t])=>maps.every(m=>m.has(t))).map(([t])=>[t,maps.reduce((a,m)=>a+m.get(t),0)]).sort((a,b)=>a[0]-b[0]);return {points,count:eligible.length,ids:eligible.map(h=>h.id),cost:profit?eligible.reduce((sum,h)=>sum+h.costUsd,0):null}}
+  function drawAnalyticsHistory(){
+    if(!caVisible())return;const r=analyticsHistory?.rows||[],positions=settings.holdings.filter(h=>analyticsSelected?.includes(h.id)),history=r.filter(x=>Array.isArray(x.points)&&x.points.length>1);
+    const compare=history.filter(x=>x.points[0][1]>0).map((x,i)=>({name:asset(x.id,prices().get(x.id)).symbol,color:caPalette[i%caPalette.length],points:x.points.map(([t,p])=>[t,(p/x.points[0][1]-1)*100])}));
+    const ev=scenario(history,positions),pl=scenario(history,positions,true),known=portfolio().filter(p=>finite(p.usd)),total=known.reduce((sum,p)=>sum+p.usd,0);
+    const coverage=ids=>total>0?' · '+(known.filter(p=>ids.includes(p.id)).reduce((sum,p)=>sum+p.usd,0)/total*100).toLocaleString('pt-BR',{maximumFractionDigits:1})+'% do valor atual conhecido':'';
+    plot($('ca-evolution'),ev.points.length>1?[{name:'Valor simulado',color:ev.points.at(-1)[1]>=ev.points[0][1]?'#71ddba':'#ff9da7',points:ev.points}]:[],fmt,ev.points.length>1?ev.count+'/'+positions.length+' posições selecionadas com histórico alinhado por intervalo'+coverage(ev.ids)+'. Quantidades de hoje, sem transações.':'Sem histórico alinhado das posições selecionadas. Cadastre as quantidades e consulte.');
+    const percent=analyticsPnlMode==='pct',pnlPoints=percent?(pl.cost>0?pl.points.map(([t,v])=>[t,v/pl.cost*100]):[]):pl.points;
+    plot($('ca-profit'),pnlPoints.length>1?[{name:'P/L simulado',color:pnlPoints.at(-1)[1]<0?'#ff9da7':'#71ddba',points:pnlPoints}]:[],percent?pct:fmt,pnlPoints.length>1?pl.count+'/'+positions.length+' posições selecionadas com custo e histórico'+coverage(pl.ids)+'. '+(percent?'Percentual sobre custo conhecido. ':'')+'Não é P/L realizado.':percent&&pl.points.length>1?'Custo total positivo é necessário para calcular o percentual.':'Informe o custo total em USD em Minha carteira para calcular o resultado das posições.',percent?compactPct:compactMoney);
+    plot($('ca-comparison'),compare,pct,compare.length?'Comparação de preço em USD, '+compare.length+'/'+(analyticsSelected?.length||0)+' ativos com histórico.':'Consulte o histórico para comparar os ativos.',compactPct)
+  }
+  function redrawVisibleHistory(){if(caVisible())for(const chart of historyCharts.values())drawPlot(chart)}
   document.querySelectorAll('details[data-cw-fold]').forEach(panel=>panel.addEventListener('toggle',()=>{
     if(panel.open&&panel.hasAttribute('data-cw-history')&&caVisible()){renderAnalytics();requestAnimationFrame(redrawVisibleHistory)}
   }));
