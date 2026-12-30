@@ -380,6 +380,13 @@ def validate_payload(payload: dict[str, Any]):
         out['alertCenter']=validate(payload['alertCenter'])
     if 'autoSyncAt' in payload:
         out['autoSyncAt']=_timestamp(payload['autoSyncAt'],'Última tentativa automática')
+    if 'providerCheckedAt' in payload:
+        out['providerCheckedAt']=_timestamp(payload['providerCheckedAt'],'Última consulta ao provedor')
+    if 'bankWebhookEvents' in payload:
+        ids=payload['bankWebhookEvents']
+        if not isinstance(ids,list) or len(ids)>64 or any(not isinstance(i,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',i) for i in ids):
+            raise ValueError('Eventos bancários inválidos')
+        out['bankWebhookEvents']=list(dict.fromkeys(ids))
     return out
 
 def _setting(con,key,value):
@@ -407,7 +414,7 @@ def _write_payload(con, payload, *, preserve_rules=False):
         _setting(con,'wealth',json.dumps(payload['wealth'],ensure_ascii=False,allow_nan=False))
     elif not preserve_rules:
         con.execute("DELETE FROM settings WHERE key='wealth'")
-    for section in ('entries','bills','entriesCoverage','crypto','categoryOverrides','entryOverrides','readAlerts','autoSyncAt','alertCenter','pushPrivate'):
+    for section in ('entries','bills','entriesCoverage','crypto','categoryOverrides','entryOverrides','readAlerts','autoSyncAt','providerCheckedAt','bankWebhookEvents','alertCenter','pushPrivate'):
         if section in payload:
             _setting(con,section,json.dumps(payload[section],ensure_ascii=False,allow_nan=False))
         elif not preserve_rules:
@@ -457,7 +464,7 @@ def _export_payload(con):
     elif 'meta' in settings: out['meta']=money_cents(Decimal(settings['meta']),nonnegative=True)/100
     if 'sync_status' in settings: out['syncStatus']=json.loads(settings['sync_status'])
     if 'wealth' in settings: out['wealth']=json.loads(settings['wealth'])
-    for section in ('entries','bills','entriesCoverage','crypto','categoryOverrides','entryOverrides','readAlerts','autoSyncAt','alertCenter','pushPrivate'):
+    for section in ('entries','bills','entriesCoverage','crypto','categoryOverrides','entryOverrides','readAlerts','autoSyncAt','providerCheckedAt','bankWebhookEvents','alertCenter','pushPrivate'):
         if section in settings: out[section]=json.loads(settings[section])
     return out
 

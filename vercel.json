@@ -14,7 +14,7 @@
     },
     "alert-monitor": {
       "schedule": "*/15 * * * *",
-      "path": "/api/cron/alerts",
+      "path": "/api/cron/monitor",
       "requestMethod": "GET"
     }
   }

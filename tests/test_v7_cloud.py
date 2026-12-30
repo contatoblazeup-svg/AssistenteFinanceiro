@@ -53,14 +53,17 @@ class V7CloudTests(unittest.TestCase):
         self.row['payload']['autoSyncAt']=datetime.now(timezone.utc).isoformat()
         with patch.object(cloud,'PluggyClient') as plug:
             self.assertEqual(self.req('/api/auto-sync','POST',{},auth=False)[0],401)
-            self.assertEqual(self.req('/api/auto-sync','POST',{})[1],{'ok':True,'skipped':True})
+            self.assertTrue(self.req('/api/auto-sync','POST',{})[1]['skipped'])
             plug.assert_not_called()
     def test_auto_refresh_detects_new_provider_snapshot(self):
-        self.row['payload']['autoSyncAt']=(datetime.now(timezone.utc)-timedelta(hours=1)).isoformat()
+        self.row['payload']['autoSyncAt']=(datetime.now(timezone.utc)-timedelta(minutes=30)).isoformat()
         with patch.dict(os.environ,{'PLUGGY_CLIENT_ID':'test','PLUGGY_CLIENT_SECRET':'test','PLUGGY_ITEM_IDS':'id'}),patch.object(cloud,'PluggyClient') as client,patch.object(cloud,'sync_once') as sync,patch.object(cloud.wealth,'refresh',return_value={'updatedAt':'2026-12-29T10:00:00Z','items':[]}):
             client.return_value.item.return_value={'id':'id','lastUpdatedAt':(datetime.now(timezone.utc)-timedelta(hours=2)).isoformat()}
-            self.assertEqual(self.req('/api/auto-sync','POST',{})[1],{'ok':True,'skipped':True})
+            self.assertTrue(self.req('/api/auto-sync','POST',{})[1]['skipped'])
             sync.assert_not_called()
+            self.assertTrue(self.req('/api/auto-sync','POST',{})[1]['skipped'])
+            client.return_value.item.assert_called_once()
+            self.row['payload']['providerCheckedAt']=(datetime.now(timezone.utc)-timedelta(minutes=3)).isoformat()
             client.return_value.item.return_value={'id':'id','lastUpdatedAt':datetime.now(timezone.utc).isoformat()}
             self.assertEqual(self.req('/api/auto-sync','POST',{})[0],200)
             sync.assert_called_once()

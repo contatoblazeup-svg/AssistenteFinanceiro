@@ -1,5 +1,5 @@
 """Camada exclusivamente online. Sem dados ou credenciais no disco permanente."""
-import os, json, re, secrets, tempfile, uuid, hmac
+import os, json, re, secrets, tempfile, uuid, hmac, hashlib, time
 from datetime import datetime, timezone
 from threading import Lock
 from pathlib import Path
@@ -21,8 +21,14 @@ from sync_pluggy import sync_once
 ROOT = Path(__file__).resolve().parent
 LIMIT = 3_500_000
 COOKIE = '__Host-finance'
-AUTO_INTERVAL=6*60*60
-PROVIDER_CHECK_INTERVAL=15*60
+REFRESH_COOKIE = '__Host-finance-refresh'
+LOGOUT_COOKIE = '__Host-finance-signed-out'
+# Janela renovável. Não prolonga a validade do JWT nem impõe uma expiração
+# artificial da sessão Supabase; respeita o limite de cookies persistentes do browser.
+REFRESH_COOKIE_AGE = 400*24*60*60
+AUTO_INTERVAL=60*60
+PROVIDER_CHECK_INTERVAL=120
+FAILURE_RETRY_INTERVAL=15*60
 SYNC_LOCK=Lock()
 ALERT_LOCK=Lock()
 ALERT_INTERVAL=300
@@ -89,20 +95,100 @@ def read_body(env):
     except (ValueError,UnicodeError,RecursionError,OverflowError):
         raise Problem(400,'JSON inválido ou acima do limite.')
 
-def token_cookie(env):
+def valid_token(value):
+    return isinstance(value,str) and len(value)<=3800 and bool(re.fullmatch(r'[A-Za-z0-9._-]+',value))
+
+
+def token_cookie(env,name=COOKIE):
     try:
         jar=SimpleCookie(); jar.load(env.get('HTTP_COOKIE',''))
-        t=jar[COOKIE].value if COOKIE in jar else ''
-        return t if len(t)<=3800 and re.fullmatch(r'[A-Za-z0-9._-]+',t) else ''
+        t=jar[name].value if name in jar else ''
+        return t if valid_token(t) else ''
     except CookieError: return ''
 
-def authorize(c,env):
-    t=token_cookie(env)
-    if not t: raise Problem(401,'Entre para acessar.')
-    user=upstream(c,'GET','/auth/v1/user',token=t)
+
+def cookie_header(name,value,age):
+    # Host-only: __Host- exige Secure, Path=/ e ausência de Domain.
+    # Lax permite abrir o painel por links externos (GET de documento).
+    # A proteção de POST continua exigindo origem confiável.
+    return ('Set-Cookie',f'{name}={value}; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age={age}')
+
+
+def clear_session():
+    # Marcador local impede que uma resposta de renovação ainda em trânsito
+    # restaure a sessão depois de o usuário ter saído.
+    return [cookie_header(COOKIE,'',0),cookie_header(REFRESH_COOKIE,'',0),
+            cookie_header(LOGOUT_COOKIE,'1',REFRESH_COOKIE_AGE)]
+
+
+def session_from_result(c,result):
+    """Só aceita credenciais completas e emitidas para o proprietário."""
+    if not isinstance(result,dict):
+        raise Problem(503,'Resposta de autenticação inválida.')
+    user=result.get('user')
     if not isinstance(user,dict) or user.get('id')!=c['OWNER_USER_ID']:
-        raise Problem(401,'Entre para acessar.')
-    return t
+        raise Problem(401,'Credenciais ou sessão inválidas.')
+    access,refresh=result.get('access_token'),result.get('refresh_token')
+    if not valid_token(access) or not valid_token(refresh):
+        raise Problem(503,'Não foi possível estabelecer a sessão.')
+    try:
+        age=min(3600,max(1,int(result.get('expires_in',3600))))
+    except (TypeError,ValueError,OverflowError):
+        raise Problem(503,'Não foi possível estabelecer a sessão.')
+    return access,[cookie_header(COOKIE,access,age),
+                   cookie_header(REFRESH_COOKIE,refresh,REFRESH_COOKIE_AGE)]
+
+
+def authorize(c,env):
+    """Valida cada acesso e renova automaticamente sem expor tokens ao JS."""
+    if token_cookie(env,LOGOUT_COOKIE)=='1': raise Problem(401,'Entre para acessar.')
+    t=token_cookie(env)
+    if t:
+        try:
+            user=upstream(c,'GET','/auth/v1/user',token=t)
+        except Problem as e:
+            if e.status!=401: raise
+        else:
+            if not isinstance(user,dict) or user.get('id')!=c['OWNER_USER_ID']:
+                raise Problem(401,'Entre para acessar.')
+            return t,[]
+    # Quando o JWT expira (inclusive enquanto o app está fechado), troca o
+    # refresh token por um novo par usando a rotação nativa do Supabase.
+    # Falhas transitórias não eliminam cookies nem exibem um login falso.
+    refresh=token_cookie(env,REFRESH_COOKIE)
+    if not refresh: raise Problem(401,'Entre para acessar.')
+    result=upstream(c,'POST','/auth/v1/token?grant_type=refresh_token',
+                    body={'refresh_token':refresh})
+    return session_from_result(c,result)
+
+
+def check_request_origin(c,env,method,path):
+    """Permite navegação externa legítima, mas não acesso externo às APIs."""
+    site=env.get('HTTP_SEC_FETCH_SITE','')
+    if (method=='GET' and path in ('/','/index.html')
+            and site in ('same-site','cross-site')
+            and env.get('HTTP_SEC_FETCH_MODE')=='navigate'
+            and env.get('HTTP_SEC_FETCH_DEST')=='document'):
+        return
+    if site not in ('','same-origin','none'):
+        raise Problem(403,'Origem não autorizada.')
+    if method=='POST':
+        origin=env.get('HTTP_ORIGIN','')
+        if origin==c['APP_ORIGIN']:
+            return
+        # Alguns WebViews/PWAs omitem Origin ou enviam "null". Além da
+        # confirmação de mesma origem pelo browser, aceite o cabeçalho não
+        # simples do próprio app quando o navegador antigo não envia metadados.
+        # Uma página de outra origem não consegue enviá-lo por fetch: OPTIONS/
+        # CORS não são permitidos. Formulários não podem definir esse cabeçalho.
+        trusted_request=(site=='same-origin' or
+                         (not site and env.get('HTTP_X_AF_REQUEST')=='1'))
+        if (origin in ('','null') and trusted_request
+                and env.get('HTTP_SEC_FETCH_MODE','') in ('','cors','same-origin')
+                and env.get('HTTP_SEC_FETCH_DEST','') in ('','empty')
+                and env.get('CONTENT_TYPE','').split(';')[0].strip().lower()=='application/json'):
+            return
+        raise Problem(403,'Origem não autorizada.')
 
 def row_path(c, revision=None):
     q={'owner_id':'eq.'+c['OWNER_USER_ID']}
@@ -133,43 +219,58 @@ def pluggy_config():
         raise Problem(503,'Configure a integração Pluggy e os IDs autorizados.')
     return wanted
 
-def bank_refresh(c, automatic=False):
-    # A API do Pluggy já contém o snapshot dos bancos. Não forçamos a
-    # atualização de Items (PATCH), nem acessamos conexões fora da allowlist.
+def parse_stamp(value):
+    try:
+        stamp=datetime.fromisoformat(value.replace('Z','+00:00'))
+        return stamp if stamp.tzinfo else None
+    except (AttributeError,ValueError,TypeError): return None
+
+def bank_refresh(c, automatic=False, webhook_event=None):
+    # Somente leitura: consulta os snapshots disponibilizados pelo Passport.
+    # Não faz PATCH para forçar coleta bancária ou ampliar a autorização.
     if not SYNC_LOCK.acquire(blocking=False):
+        if webhook_event: raise Problem(503,'Sincronização em andamento.')
         return {'ok':True,'skipped':True}
     try:
-        row=load_state(c)
+        row=load_state(c); current=row['payload']
         now=datetime.now(timezone.utc)
-        last=None
-        if automatic and row['payload'].get('autoSyncAt'):
-            try:
-                last=datetime.fromisoformat(row['payload']['autoSyncAt'].replace('Z','+00:00'))
-                if 0 <= (now-last).total_seconds() < PROVIDER_CHECK_INTERVAL:
-                    return {'ok':True,'skipped':True}
-            except (ValueError,TypeError): last=None
+        last=parse_stamp(current.get('autoSyncAt'))
+        checked=parse_stamp(current.get('providerCheckedAt')) or last
+        events=current.get('bankWebhookEvents',[])
+        def skipped():
+            return {'ok':True,'skipped':True,'lastSync':current.get('autoSyncAt')}
+        if webhook_event and webhook_event in events:
+            return skipped()
+        if automatic and not webhook_event and checked and 0 <= (now-checked).total_seconds() < PROVIDER_CHECK_INTERVAL:
+            return skipped()
         wanted=pluggy_config()
         client=PluggyClient()
-        if automatic and last and 0 <= (now-last).total_seconds() < AUTO_INTERVAL:
-            # Consulta leve da versão do dado já mantido pelo Pluggy. Não
-            # requisita uma nova sincronização ao banco nem faz PATCH em Items.
-            # Se o provedor não informa lastUpdatedAt, usa a janela de 6h.
-            changed=False
+        last_state=current.get('syncStatus',{}).get('state')
+        retrying=last_state in ('partial','failed')
+        if automatic and not webhook_event and last and 0 <= (now-last).total_seconds() < AUTO_INTERVAL:
+            changed=False; readable=True
             for iid in sorted(wanted):
                 try:
                     item=client.item(iid)
-                    if not isinstance(item,dict) or item.get('id')!=iid: continue
-                    stamp=item.get('lastUpdatedAt')
-                    if isinstance(stamp,str):
-                        updated=datetime.fromisoformat(stamp.replace('Z','+00:00'))
-                        if updated>last: changed=True;break
-                except (PluggyError,ValueError,TypeError,TimeoutError): continue
-            if not changed: return {'ok':True,'skipped':True}
-        # O snapshot bancário é refeito em temporário e só persistido após
-        # validação. A revisão otimista protege edições em outros dispositivos.
+                    updated=parse_stamp(item.get('lastUpdatedAt')) if isinstance(item,dict) and item.get('id')==iid else None
+                    if not updated:
+                        readable=False
+                    elif updated>last:
+                        changed=True; break
+                except (PluggyError,ValueError,TypeError,TimeoutError): readable=False
+            if not changed and not (retrying and (now-last).total_seconds()>=FAILURE_RETRY_INTERVAL):
+                # Persiste também a consulta sem alteração; evita uma chamada
+                # ao provedor a cada aba/dispositivo. Sem marcar uma coleta como nova.
+                payload=dict(current)
+                payload['providerCheckedAt']=now.isoformat(timespec='seconds')
+                save_state(c,row,payload)
+                if not readable: raise Problem(502,'Não foi possível verificar todos os bancos.')
+                return skipped()
+        # O snapshot novo é validado em temporário antes da persistência.
+        # A revisão otimista também protege edições em outros dispositivos.
         with tempfile.TemporaryDirectory() as tmp:
             db=Path(tmp)/'state.sqlite'
-            storage.import_payload(row['payload'],db)
+            storage.import_payload(current,db)
             failed=False
             try: sync_once(client,db,wanted=wanted)
             except PluggyError: failed=True
@@ -178,13 +279,50 @@ def bank_refresh(c, automatic=False):
             payload['wealth']=wealth.refresh(client,wanted,payload.get('wealth'))
         except (PluggyError,ValueError,TimeoutError): pass
         payload['autoSyncAt']=now.isoformat(timespec='seconds')
-        # Evita sobrescrever alterações feitas durante a consulta. A tentativa
-        # seguinte recuperará o snapshot; não fazemos retry cego com dado antigo.
+        payload['providerCheckedAt']=payload['autoSyncAt']
+        # Um evento repetido não faz nova coleta. Um erro total não é confirmado.
+        if webhook_event and not failed:
+            payload['bankWebhookEvents']=[*events,webhook_event][-64:]
         save_state(c,row,payload)
         if failed: raise Problem(502,'Sincronização bancária não concluída. Dados anteriores preservados.')
-        return {'ok':True,'skipped':False,'syncStatus':payload.get('syncStatus')}
+        return {'ok':True,'skipped':False,'lastSync':payload['autoSyncAt'],'syncStatus':payload.get('syncStatus')}
     finally:
         SYNC_LOCK.release()
+
+
+def pluggy_webhook(c,env):
+    # Opt-in: sem segredo de assinatura no ambiente não há endpoint ativo.
+    secret=os.environ.get('PLUGGY_WEBHOOK_SECRET','')
+    if not re.fullmatch(r'whsec_[0-9a-fA-F]{64}',secret): raise Problem(503,'Webhook não configurado.')
+    signature=re.fullmatch(r't=(\d{1,12}),v1=([0-9a-f]{64})',env.get('HTTP_X_PLUGGY_SIGNATURE',''))
+    if not signature: raise Problem(401,'Assinatura inválida.')
+    stamp,digest=signature.groups()
+    if abs(time.time()-int(stamp))>300: raise Problem(401,'Assinatura expirada.')
+    try:
+        n=int(env.get('CONTENT_LENGTH',''))
+        if not 1<=n<=65536: raise ValueError()
+        raw=env['wsgi.input'].read(n)
+        if len(raw)!=n: raise ValueError()
+    except (ValueError,TypeError): raise Problem(400,'Evento inválido.')
+    expected=hmac.new(secret.encode(),stamp.encode()+b'.'+raw,hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected,digest): raise Problem(401,'Assinatura inválida.')
+    try:
+        event=json.loads(raw.decode('utf-8'),object_pairs_hook=_unique_object,parse_constant=_reject_json_constant)
+        if not isinstance(event,dict): raise ValueError()
+    except (ValueError,UnicodeError): raise Problem(400,'Evento inválido.')
+    if event.get('clientId')!=os.environ.get('PLUGGY_CLIENT_ID') or not os.environ.get('PLUGGY_CLIENT_ID'):
+        raise Problem(403,'Aplicação não autorizada.')
+    if event.get('event') not in ('item/created','item/updated'):
+        return {'ok':True,'ignored':True}
+    item=event.get('itemId'); eid=event.get('eventId')
+    if not isinstance(item,str) or not isinstance(eid,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',eid):
+        raise Problem(400,'Evento inválido.')
+    if item not in pluggy_config():
+        return {'ok':True,'ignored':True}
+    # Não confia em dados financeiros nem URLs do payload. Apenas sinaliza
+    # uma coleta autenticada dos IDs autorizados; retries são idempotentes.
+    result=bank_refresh(c,automatic=True,webhook_event=eid)
+    return {'ok':True,'skipped':result.get('skipped',False)}
 
 
 def telegram_configured():
@@ -361,8 +499,9 @@ def mutate(c,path,body):
             if set(body)!={'meta'} or isinstance(body['meta'],bool) or not isinstance(body['meta'],(int,float)): raise ValueError()
             meta=storage.set_budget(body['meta'],db)
         elif path=='/api/import':
-            body={k:v for k,v in body.items() if k!='pushPrivate'}
-            if row['payload'].get('pushPrivate'): body['pushPrivate']=row['payload']['pushPrivate']
+            body={k:v for k,v in body.items() if k not in ('pushPrivate','bankWebhookEvents','providerCheckedAt')}
+            for key in ('pushPrivate','bankWebhookEvents','providerCheckedAt'):
+                if key in row['payload']: body[key]=row['payload'][key]
             storage.validate_payload(body)
             storage.import_payload(body,db)
         payload=storage.export_payload(db)
@@ -371,7 +510,7 @@ def mutate(c,path,body):
 
 def login_html(nonce):
     return f'''<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Assistente Financeiro</title><style>
-body{{background:#111827;color:#f5f7fa;font:16px system-ui;min-height:100vh;display:grid;place-items:center;margin:0}}main{{width:min(360px,85vw);background:#1d2939;border:1px solid #344154;border-radius:20px;padding:30px;box-sizing:border-box}}h1{{font-size:25px}}label{{display:block;margin-top:16px}}input,button{{width:100%;padding:12px;margin-top:7px;box-sizing:border-box;border-radius:8px;border:1px solid #445166;font:inherit}}input{{background:#111827;color:white}}button{{background:#e7bf74;color:#111827;font-weight:700;cursor:pointer;margin-top:22px}}p{{color:#aeb9ca}}#msg{{color:#f7b4b4}}</style><main><img src="/icons/icon-192.png" width="56" alt=""><h1>Assistente Financeiro</h1><p>Acesso privado ao seu painel.</p><form id="login"><label>E-mail<input id="email" type="email" autocomplete="username" required></label><label>Senha<input id="password" type="password" autocomplete="current-password" required></label><button>Entrar</button></form><p id="msg" role="status"></p></main><script nonce="{nonce}">document.querySelector('#login').addEventListener('submit',async e=>{{e.preventDefault();let b=e.currentTarget.querySelector('button');b.disabled=true;document.querySelector('#msg').textContent='Entrando…';try{{let r=await fetch('/api/login',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{email:document.querySelector('#email').value,password:document.querySelector('#password').value}})}});if(r.ok)location.replace(location.hash==='#p=alertas'?'/' + location.hash:'/');else document.querySelector('#msg').textContent=(await r.json()).error||'Não foi possível entrar.'}}catch{{document.querySelector('#msg').textContent='Falha de conexão.'}}finally{{b.disabled=false;document.querySelector('#password').value=''}}}})</script></html>'''.encode()
+body{{background:#111827;color:#f5f7fa;font:16px system-ui;min-height:100vh;display:grid;place-items:center;margin:0}}main{{width:min(360px,85vw);background:#1d2939;border:1px solid #344154;border-radius:20px;padding:30px;box-sizing:border-box}}h1{{font-size:25px}}label{{display:block;margin-top:16px}}input,button{{width:100%;padding:12px;margin-top:7px;box-sizing:border-box;border-radius:8px;border:1px solid #445166;font:inherit}}input{{background:#111827;color:white}}button{{background:#e7bf74;color:#111827;font-weight:700;cursor:pointer;margin-top:22px}}p{{color:#aeb9ca}}#msg{{color:#f7b4b4}}</style><main><img src="/icons/icon-192.png" width="56" alt=""><h1>Assistente Financeiro</h1><p>Acesso privado ao seu painel.</p><p style="font-size:13px">O login permanece ativo neste aparelho. Use Sair da conta em dispositivos compartilhados.</p><form id="login"><label>E-mail<input id="email" type="email" autocomplete="username" required></label><label>Senha<input id="password" type="password" autocomplete="current-password" required></label><button>Entrar</button></form><p id="msg" role="status"></p></main><script nonce="{nonce}">document.querySelector('#login').addEventListener('submit',async e=>{{e.preventDefault();let b=e.currentTarget.querySelector('button');b.disabled=true;document.querySelector('#msg').textContent='Entrando…';try{{let r=await fetch('/api/login',{{method:'POST',headers:{{'Content-Type':'application/json','X-AF-Request':'1'}},body:JSON.stringify({{email:document.querySelector('#email').value,password:document.querySelector('#password').value}})}});if(r.ok)location.replace(location.hash==='#p=alertas'?'/' + location.hash:'/');else document.querySelector('#msg').textContent=(await r.json()).error||'Não foi possível entrar.'}}catch{{document.querySelector('#msg').textContent='Falha de conexão.'}}finally{{b.disabled=false;document.querySelector('#password').value=''}}}})</script></html>'''.encode()
 
 def panel_html(payload,nonce):
     template=(ROOT/'web/modelo.html').read_text(encoding='utf-8')
@@ -406,17 +545,19 @@ const privacy=document.getElementById('cloud-privacy');
 const privacyLabel=()=>{privacy.textContent=document.body.classList.contains('ocultar')?'Mostrar valores':'Ocultar valores'};
 privacy.addEventListener('click',()=>{document.body.classList.toggle('ocultar');try{localStorage.setItem('ctrl-ocultar',document.body.classList.contains('ocultar')?'1':'0')}catch{}privacyLabel()});
 new MutationObserver(privacyLabel).observe(document.body,{attributes:true,attributeFilter:['class']});privacyLabel();
-async function cloudPost(path,body){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(r.status===401){location.replace('/');throw Error('Sessão expirada.')}if(!r.ok){const j=await r.json().catch(()=>({}));throw Error(j.error||'Operação não concluída.')}return r.json()}
+async function cloudPost(path,body){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-AF-Request':'1'},body:JSON.stringify(body)});if(r.status===401){location.replace('/');throw Error('Sessão expirada.')}if(!r.ok){const j=await r.json().catch(()=>({}));throw Error(j.error||'Operação não concluída.')}return r.json()}
 let bankBusy=false,bankStopped=false,bankLastCheck=0;
 async function refreshBank(manual=false){
- if(bankBusy||(!manual&&(bankStopped||document.hidden||Date.now()-bankLastCheck<15*60*1000)))return;
+ if(bankBusy||(!manual&&(bankStopped||document.hidden||Date.now()-bankLastCheck<60*1000)))return;
  if(!manual&&(flushing||document.activeElement?.matches('input,textarea,select')))return;
  bankBusy=true;bankLastCheck=Date.now();const btn=document.getElementById('cloud-sync');btn.disabled=true;
  setCloudStatus(manual?'Consultando bancos…':'Verificando atualizações…');
  try{
-  const r=await fetch(manual?'/api/sync':'/api/auto-sync',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+  const r=await fetch(manual?'/api/sync':'/api/auto-sync',{method:'POST',headers:{'Content-Type':'application/json','X-AF-Request':'1'},body:'{}'});
   if(r.status===401){bankStopped=true;throw Error('Sessão expirada — entre novamente para atualizar.')}
   if(!r.ok){const j=await r.json().catch(()=>({}));throw Error(j.error||'Consulta indisponível.')}
+  const sync=await r.json();
+  if(!manual&&sync.lastSync===PLUGGY.autoSyncAt){setCloudStatus('Atualização automática ativa','ok');return}
   const data=await fetch('/api/data',{cache:'no-store'});if(!data.ok)throw Error('Dados não atualizados.');
   const next=await data.json();
   if(manual||next.autoSyncAt!==PLUGGY.autoSyncAt||next.atualizado!==PLUGGY.atualizado){
@@ -428,9 +569,9 @@ async function refreshBank(manual=false){
 }
 document.getElementById('cloud-sync').addEventListener('click',()=>refreshBank(true));
 setTimeout(()=>refreshBank(),4000);
-setInterval(()=>refreshBank(),15*60*1000);
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshBank()});
-window.addEventListener('online',()=>refreshBank());
+setInterval(()=>refreshBank(),60*1000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){bankLastCheck=0;refreshBank()}});
+window.addEventListener('online',()=>{bankLastCheck=0;refreshBank()});
 document.getElementById('cloud-logout').addEventListener('click',async()=>{try{if(window.afPushLogout)await window.afPushLogout();await cloudPost('/api/logout',{});location.replace('/')}catch(err){document.getElementById('af-settings-status').textContent=err.message}});
 document.getElementById('cloud-import').addEventListener('click',()=>document.getElementById('cloud-file').click());
 document.getElementById('cloud-file').addEventListener('change',async e=>{const f=e.target.files[0];if(!f)return;if(!confirm('Substituir os dados atuais pelo backup selecionado? Uma cópia anterior será mantida no servidor.')){e.target.value='';return}try{if(f.size>3500000)throw Error('Arquivo acima do limite.');await cloudPost('/api/import',JSON.parse(await f.text()));location.reload()}catch(err){document.getElementById('af-settings-status').textContent=err.message;e.target.value=''}});
@@ -461,15 +602,18 @@ def app_response(start,status,body,typ='application/json; charset=utf-8',nonce=N
         status=413; body=b'{"error":"Base acima do limite de resposta."}'; typ='application/json'
     headers=[('Content-Type',typ),('Content-Length',str(len(body))),('Cache-Control','private, no-store, max-age=0'),
              ('Content-Security-Policy',_content_security_policy(nonce)),('X-Content-Type-Options','nosniff'),
-             ('X-Frame-Options','DENY'),('Referrer-Policy','no-referrer'),('Cross-Origin-Resource-Policy','same-origin'),
+             ('X-Frame-Options','DENY'),('Referrer-Policy','same-origin'),('Cross-Origin-Resource-Policy','same-origin'),
              ('Strict-Transport-Security','max-age=31536000'),('Permissions-Policy','camera=(), microphone=(), geolocation=(), payment=()')]
     start(f'{status} {HTTPStatus(status).phrase}',headers+list(extra))
     return [body]
 
 def application(env,start):
     method=env.get('REQUEST_METHOD',''); path=env.get('PATH_INFO','')
+    # Encaminha a rotação mesmo se a rota autenticada falhar depois:
+    # assim o navegador não perde a nova credencial.
+    session_headers=[]
     def respond(status,body,typ='application/json; charset=utf-8',nonce=None,extra=()):
-        return app_response(start,status,body,typ,nonce,extra)
+        return app_response(start,status,body,typ,nonce,[*session_headers,*extra])
     try:
         if method not in ('GET','POST'): raise Problem(405,'Método não permitido.')
         if method=='GET' and path in STATIC:
@@ -477,37 +621,54 @@ def application(env,start):
         c=config()
         if env.get('HTTP_HOST','').lower()!=urlsplit(c['APP_ORIGIN']).netloc:
             raise Problem(403,'Host não autorizado.')
-        if method=='GET' and path in ('/api/cron/sync','/api/cron/alerts'):
+        if method=='POST' and path=='/api/webhooks/pluggy':
+            return respond(200,pluggy_webhook(c,env))
+        if method=='GET' and path in ('/api/cron/sync','/api/cron/alerts','/api/cron/monitor'):
             expected=os.environ.get('CRON_SECRET','')
             supplied=env.get('HTTP_AUTHORIZATION','')
             if len(expected)<16 or not hmac.compare_digest(supplied.encode(),('Bearer '+expected).encode()):
                 raise Problem(401,'Acesso de agendamento não autorizado.')
+            if path=='/api/cron/monitor':
+                # Reutiliza o mesmo agendamento; não duplica a cota de jobs.
+                # Alertas são priorizados e erros isolados.
+                errors=[]
+                try: refresh_alerts(c)
+                except Exception: errors.append('alerts')
+                try: bank_refresh(c,automatic=True)
+                except Exception: errors.append('bank')
+                return respond(503 if errors else 200,{'ok':not errors,'failed':errors})
             if path=='/api/cron/alerts':
                 result=refresh_alerts(c)
                 return respond(200,{'ok':True,'skipped':result.get('skipped',False),'delivery':result.get('delivery','none'),**({'pushDelivery':result['pushDelivery']} if 'pushDelivery' in result else {})})
             result=bank_refresh(c,automatic=True)
             return respond(200,{'ok':True,'skipped':result.get('skipped',False)})
-        site=env.get('HTTP_SEC_FETCH_SITE','')
-        if site not in ('','same-origin','none'): raise Problem(403,'Origem não autorizada.')
-        if method=='POST' and env.get('HTTP_ORIGIN')!=c['APP_ORIGIN']:
-            raise Problem(403,'Origem não autorizada.')
+        check_request_origin(c,env,method,path)
         if method=='POST' and path=='/api/login':
             b=read_body(env)
             if set(b)!={'email','password'} or not all(isinstance(v,str) and 0<len(v)<=512 for v in b.values()): raise Problem(400,'Credenciais inválidas.')
             result=upstream(c,'POST','/auth/v1/token?grant_type=password',body=b)
-            t=result.get('access_token','')
-            if result.get('user',{}).get('id')!=c['OWNER_USER_ID'] or len(t)>3800 or not re.fullmatch(r'[A-Za-z0-9._-]+',t): raise Problem(401,'Credenciais inválidas.')
-            age=min(3600,max(1,int(result.get('expires_in',3600))))
-            return respond(200,{'ok':True},extra=[('Set-Cookie',f'{COOKIE}={t}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age={age}')])
+            _,headers=session_from_result(c,result)
+            return respond(200,{'ok':True},extra=[*headers,cookie_header(LOGOUT_COOKIE,'',0)])
         if method=='POST' and path=='/api/logout':
-            return respond(200,{'ok':True},extra=[('Set-Cookie',f'{COOKIE}=; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'),('Clear-Site-Data','"cache", "storage"')])
-        try: authorize(c,env)
+            read_body(env)
+            # Revoga somente esta sessão; outros aparelhos continuam ativos.
+            # Limpa o navegador mesmo se o serviço remoto estiver indisponível.
+            revoked=False
+            try:
+                t,_=authorize(c,env)
+                upstream(c,'POST','/auth/v1/logout?scope=local',token=t)
+                revoked=True
+            except Problem as e:
+                revoked=e.status==401
+            return respond(200,{'ok':True,'serverRevoked':revoked},extra=[
+                *clear_session(),('Clear-Site-Data','"cache", "storage"')])
+        try: _,session_headers=authorize(c,env)
         except Problem as e:
             if e.status==401 and method=='GET' and path in ('/','/index.html'):
                 n=secrets.token_urlsafe(24);return respond(200,login_html(n),'text/html; charset=utf-8',n)
             raise
         if method=='GET':
-            if path=='/api/health': return respond(200,{'ok':True,'mode':'cloud-private','version':'13'})
+            if path=='/api/health': return respond(200,{'ok':True,'mode':'cloud-private','version':'15'})
             if path=='/api/push/config': return respond(200,push_center.config(load_state(c)['payload'].get('pushPrivate')))
             if path=='/api/alert-center':
                 return respond(200,{'alertCenter':load_state(c)['payload'].get('alertCenter',alert_center.default()),'telegramConfigured':telegram_configured()})
@@ -519,7 +680,7 @@ def application(env,start):
                 if period not in ('month','quarter','semester','year') or (month is not None and not re.fullmatch(r'20\d{2}-(0[1-9]|1[0-2])',month)): raise ValueError()
                 return respond(200,insights.build_insights(load_state(c)['payload'],month=month,period=period))
             if path in ('/','/index.html','/api/data','/api/export'):
-                payload={k:v for k,v in load_state(c)['payload'].items() if k!='pushPrivate'}
+                payload={k:v for k,v in load_state(c)['payload'].items() if k not in ('pushPrivate','bankWebhookEvents','providerCheckedAt')}
                 if path in ('/','/index.html'):
                     n=secrets.token_urlsafe(24);return respond(200,panel_html(payload,n),'text/html; charset=utf-8',n)
                 return respond(200,payload,extra=[('Content-Disposition','attachment; filename="assistente-financeiro.json"')] if path=='/api/export' else ())

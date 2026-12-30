@@ -14,10 +14,12 @@ class CloudTests(unittest.TestCase):
         self.remote=patch.object(cloud,'upstream',side_effect=self.upstream);self.remote.start();self.addCleanup(self.remote.stop)
     def upstream(self,c,method,path,**kw):
         if path.startswith('/auth/v1/token'):
-            return {'user':{'id':C['OWNER_USER_ID'] if kw['body']['email']=='owner@test.com' else 'other'},'access_token':'valid.token','expires_in':3600}
+            return {'user':{'id':C['OWNER_USER_ID'] if kw['body']['email']=='owner@test.com' else 'other'},'access_token':'valid.token','refresh_token':'valid.refresh','expires_in':3600}
         if path=='/auth/v1/user':
             if kw.get('token')!='valid.token':raise cloud.Problem(401,'Invalid')
             return {'id':C['OWNER_USER_ID']}
+        if path=='/auth/v1/logout?scope=local':
+            self.assertEqual(kw.get('token'),'valid.token'); return None
         self.assertTrue(kw.get('service'))
         if method=='GET':return [deepcopy(self.row)]
         if method=='PATCH':
@@ -30,7 +32,14 @@ class CloudTests(unittest.TestCase):
         e={'REQUEST_METHOD':method,'PATH_INFO':path,'HTTP_HOST':host,'HTTP_ORIGIN':origin or C['APP_ORIGIN'],'CONTENT_TYPE':'application/json','CONTENT_LENGTH':str(len(raw)),'wsgi.input':io.BytesIO(raw)}
         if auth:e['HTTP_COOKIE']=cloud.COOKIE+'=valid.token'
         result=[]
-        b=b''.join(cloud.application(e,lambda status,headers:result.extend((int(status.split()[0]),dict(headers)))))
+        def capture(status,headers):
+            h=dict(headers)
+            cookies=[v for k,v in headers if k=='Set-Cookie']
+            if cookies:
+                h['Set-Cookie']=cookies[0]
+                h['Set-Cookies']=cookies
+            result.extend((int(status.split()[0]),h))
+        b=b''.join(cloud.application(e,capture))
         return result[0],result[1],b
     def test_no_auth(self):
         self.assertEqual(self.req('/api/data',auth=False)[0],401)
@@ -38,7 +47,7 @@ class CloudTests(unittest.TestCase):
         self.assertEqual(status,200);self.assertIn(b'Entrar',b);self.assertNotIn(b'id="dados"',b)
     def test_login(self):
         status,h,b=self.req('/api/login','POST',{'email':'owner@test.com','password':'test'},auth=False)
-        self.assertEqual(status,200);self.assertIn('Secure; HttpOnly; SameSite=Strict',h['Set-Cookie'])
+        self.assertEqual(status,200);self.assertIn('Secure; HttpOnly; SameSite=Lax',h['Set-Cookie'])
     def test_wrong_owner(self):
         self.assertEqual(self.req('/api/login','POST',{'email':'other@test.com','password':'test'},auth=False)[0],401)
     def test_host(self):

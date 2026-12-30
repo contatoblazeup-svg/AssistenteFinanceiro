@@ -672,7 +672,7 @@ async function flushRules(){
       const missing=Object.create(null);
       for(const [key,category] of Object.entries(legacy)){const k=mkey(key);if(k&&!Object.hasOwn(serverRules,k))missing[k]=category;}
       if(Object.keys(missing).length){
-        const r=await fetch('/api/rules',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rules:missing})});
+        const r=await fetch('/api/rules',{method:'POST',headers:{'Content-Type':'application/json','X-AF-Request':'1'},body:JSON.stringify({rules:missing})});
         if(!r.ok)throw Error('migração');
       }
       writeRuleMap(LEGACY_KEY,{});
@@ -680,7 +680,7 @@ async function flushRules(){
     // Enviar somente a alteração explícita; nunca substituir a coleção de outro dispositivo.
     while(Object.keys(pendingRules).length){
       const [key,category]=Object.entries(pendingRules)[0];
-      const r=await fetch('/api/categories',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key,category})});
+      const r=await fetch('/api/categories',{method:'POST',headers:{'Content-Type':'application/json','X-AF-Request':'1'},body:JSON.stringify({key,category})});
       if(!r.ok)throw Error('categoria');
       if(pendingRules[key]===category)delete pendingRules[key];
       writeRuleMap(PENDING_KEY,pendingRules);
@@ -724,7 +724,7 @@ async function editBudget(){
   const meta=Number(clean);
   if(!Number.isFinite(meta)||meta>1000000000){toast('Valor fora do limite.');return;}
   try{
-    const r=await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({meta})});
+    const r=await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json','X-AF-Request':'1'},body:JSON.stringify({meta})});
     if(!r.ok)throw Error('meta');
     const result=await r.json();db.budget=Number.isFinite(result.meta)?result.meta:meta;render();toast('Meta mensal salva.');
   }catch(e){toast('Não foi possível salvar a meta. Valor anterior mantido.')}
@@ -1028,7 +1028,7 @@ document.addEventListener('change',async e=>{
     if(!isServer){toast('Abra o painel online para salvar a categoria individual.');s.value=tx.cat;return}
     s.disabled=true;
     try{
-      const r=await fetch('/api/category-override',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:tid,category:cat})});
+      const r=await fetch('/api/category-override',{method:'POST',headers:{'Content-Type':'application/json','X-AF-Request':'1'},body:JSON.stringify({id:tid,category:cat})});
       if(!r.ok)throw Error('categoria');
       PLUGGY.categoryOverrides=(await r.json()).categoryOverrides;tx.cat=cat;openSecs.add(cat);render();
       toast(cat==='terceiros'?'Compra marcada para terceiros. Continua no fluxo de caixa.':'Categoria individual atualizada.');
@@ -1126,7 +1126,7 @@ function renderAlerts(){
 document.addEventListener('click',async e=>{
   const b=e.target.closest('[data-read-alert]');if(!b)return;e.stopImmediatePropagation();e.preventDefault();b.disabled=true;
   const id=b.dataset.readAlert,read=!(PLUGGY.readAlerts||[]).includes(id);
-  try{const r=await fetch('/api/alerts/read',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,read})});if(!r.ok)throw Error();PLUGGY.readAlerts=(await r.json()).readAlerts;renderAlerts();document.querySelector(`[data-read-alert="${id}"]`)?.focus({preventScroll:true})}catch{b.disabled=false;toast('Não foi possível salvar o aviso.')}
+  try{const r=await fetch('/api/alerts/read',{method:'POST',headers:{'Content-Type':'application/json','X-AF-Request':'1'},body:JSON.stringify({id,read})});if(!r.ok)throw Error();PLUGGY.readAlerts=(await r.json()).readAlerts;renderAlerts();document.querySelector(`[data-read-alert="${id}"]`)?.focus({preventScroll:true})}catch{b.disabled=false;toast('Não foi possível salvar o aviso.')}
 },true);
 
 document.addEventListener('click',e=>{const a=e.target.closest('[data-algo]');if(!a)return;e.stopPropagation();
