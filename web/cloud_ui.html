@@ -1,0 +1,96 @@
+<style>
+.af-appbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;background:var(--card);border:1px solid var(--line);border-radius:16px;min-width:0}
+.af-brand{display:flex;align-items:center;gap:11px;min-width:0;flex:1}
+.af-appicon{width:42px;height:42px;flex:none;border-radius:12px;background:var(--bsoft);color:var(--blue);display:grid;place-items:center}
+.af-appicon svg{width:23px;height:23px}
+.af-brandtext{min-width:0;display:grid;gap:5px}
+.af-brandtext strong{font-size:15px;font-weight:650;line-height:1.2;letter-spacing:-.025em}
+#cloud-status{font-size:11px;color:var(--mut);line-height:1.35;overflow-wrap:anywhere;display:flex;align-items:baseline;gap:5px}
+#cloud-status::before{content:"";width:6px;height:6px;flex:none;border-radius:50%;background:var(--mut);align-self:center}
+#cloud-status[data-state=ok]::before{background:var(--green)}
+#cloud-status[data-state=error]::before{background:var(--red)}
+#cloud-status[data-state=error]{color:var(--red)}
+.af-appactions{display:flex;gap:7px;flex:none}
+.af-appactions button{width:40px;height:40px;display:grid;place-items:center;border:1px solid var(--line2);border-radius:12px;color:var(--mut);background:var(--card2,var(--soft))}
+.af-appactions button:hover,.af-appactions button:focus-visible{color:var(--blue);border-color:var(--blue)}
+.af-appactions button:disabled{opacity:.5}
+.af-appactions svg{width:20px;height:20px}
+.af-ui-dialog{position:fixed;inset:0;margin:auto;width:min(422px,calc(100% - 28px));max-height:calc(100dvh - 36px);overflow:auto;padding:16px;border:1px solid var(--line2);border-radius:22px;background:var(--card);color:var(--txt);box-shadow:0 20px 80px #0006;overscroll-behavior:contain}
+.af-ui-dialog::backdrop{background:#0009}
+.af-dialog-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:2px 2px 10px}
+.af-dialog-head h2{font-size:18px;font-weight:650;letter-spacing:-.025em}
+.af-dialog-head button{width:44px;height:44px;border-radius:12px;background:var(--soft);color:var(--mut);font-size:23px}
+.af-dialog-actions{display:grid;gap:4px}
+.af-dialog-actions button,.af-dialog-actions a{display:flex;align-items:center;justify-content:space-between;text-align:left;gap:10px;min-height:48px;padding:12px;border-radius:12px;border:1px solid transparent;font-size:14px;font-weight:550;cursor:pointer}
+.af-dialog-actions button:hover,.af-dialog-actions a:hover,.af-dialog-actions .on{background:var(--bsoft);border-color:var(--line);color:var(--blue)}
+.af-dialog-actions #cloud-logout{color:var(--red);border-top-color:var(--line)}
+.af-dialog-actions .af-suffix{color:var(--mut);font-size:12px;font-weight:400}
+.af-dialog-status{font-size:12px;color:var(--red);overflow-wrap:anywhere;margin:8px 12px 0}.af-dialog-status:empty{display:none}
+.af-mobile-nav{display:none}
+@media(max-width:760px){
+ body.af-cloud .side{display:none!important}
+ body.af-cloud .shell{padding-bottom:calc(100px + env(safe-area-inset-bottom))!important}
+ .af-appbar{padding:10px;gap:8px}
+ .af-appicon{width:36px;height:36px;border-radius:10px}
+ .af-appicon svg{width:20px;height:20px}
+ .af-brand{gap:8px}
+ .af-brandtext strong{font-size:13px}
+ .af-appactions{gap:5px}
+ .af-appactions button{width:44px;height:44px}
+ .af-mobile-nav{position:fixed;left:12px;right:12px;bottom:calc(10px + env(safe-area-inset-bottom));z-index:50;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:2px;padding:5px;border:1px solid var(--line2);border-radius:19px;background:var(--card);box-shadow:0 14px 36px #0005}
+ .af-mobile-nav button{min-width:0;min-height:56px;border-radius:13px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;padding:5px 1px;color:var(--mut);font-size:10px;font-weight:600;line-height:1.15;white-space:nowrap}
+ .af-mobile-nav button.on{background:var(--bsoft);color:var(--blue)}
+ .af-mobile-nav svg{width:21px;height:21px;flex:none}
+ .af-ui-dialog{inset:auto 0 max(12px,env(safe-area-inset-bottom));margin:0 auto;width:calc(100% - 24px);max-height:calc(100dvh - 36px)}
+ body.af-cloud .top{grid-template-columns:auto minmax(0,1fr) auto auto}
+ body.af-cloud .top h1{font-size:clamp(16px,5.1vw,22px);white-space:normal;line-height:1.1}
+ body.af-cloud .top .mnav{gap:0}
+ body.af-cloud .top .mnav button{width:34px}
+ body.af-cloud .top .olho,body.af-cloud .top .bell{width:40px!important;height:44px!important}
+}
+@media(max-width:360px){
+ .af-appicon{display:none}
+ .af-mobile-nav{left:8px;right:8px;padding:4px;gap:1px}
+ .af-mobile-nav button{font-size:9px}
+}
+</style>
+<header class="af-appbar" aria-label="Assistente Financeiro">
+ <div class="af-brand">
+  <span class="af-appicon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="15" rx="3"/><path d="M3 9h18m-6 5h6"/><circle cx="17" cy="14" r=".6"/></svg></span>
+  <div class="af-brandtext"><strong>Assistente Financeiro</strong><span id="cloud-status" role="status">Verificando sincronização…</span></div>
+ </div>
+ <div class="af-appactions">
+  <button id="cloud-sync" type="button" title="Atualizar agora" aria-label="Atualizar agora"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7v5h-5M4 17v-5h5M5.6 7a8 8 0 0 1 13-1L20 12M4 12l1.4 6a8 8 0 0 0 13-1"/></svg></button>
+  <button id="af-settings-open" type="button" title="Configurações" aria-label="Configurações" aria-haspopup="dialog"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2h2l.7 3.1 2.1 1.2 3-.9 2 3.5-2.3 2.2v2.4l2.3 2.2-2 3.5-3-.9-2.1 1.2L14 23h-4l-.7-3.5-2.1-1.2-3 .9-2-3.5 2.3-2.2v-2.4L2.2 8.9l2-3.5 3 .9 2.1-1.2L10 2z"/><circle cx="12" cy="12" r="3"/></svg></button>
+ </div>
+</header>
+<dialog class="af-ui-dialog" id="af-settings" aria-labelledby="af-settings-title">
+ <div class="af-dialog-head"><h2 id="af-settings-title">Configurações</h2><button type="button" data-af-close aria-label="Fechar configurações">×</button></div>
+ <div class="af-dialog-actions">
+  <button id="cloud-privacy" type="button">Ocultar valores</button>
+  <button type="button" id="af-notification-settings">Notificações no Android <span class="af-suffix">›</span></button>
+  <button type="button" id="af-theme-toggle">Alternar tema</button>
+  <a href="/api/export" id="cloud-export" download>Exportar dados <span class="af-suffix">JSON</span></a>
+  <button id="cloud-import" type="button">Importar backup <span class="af-suffix">JSON</span></button>
+  <input id="cloud-file" type="file" accept=".json,application/json" hidden>
+  <button id="cloud-logout" type="button">Sair da conta</button>
+ </div>
+ <p id="af-settings-status" class="af-dialog-status" role="status"></p>
+</dialog>
+<nav class="af-mobile-nav" aria-label="Navegação principal">
+ <button type="button" data-nav="geral" class="on" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>Início</button>
+ <button type="button" data-nav="lanc"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18M7 15h4"/></svg>Gastos</button>
+ <button type="button" data-nav="patrimonio"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 20h18M5 16l5-5 4 3 6-8M15 6h5v5"/></svg>Patrimônio</button>
+ <button type="button" data-nav="crypto"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v18m4-18v3m0 12v3M6 6h9a3 3 0 0 1 0 6H6m3 0h7a3 3 0 0 1 0 6H6"/></svg>Cripto</button>
+ <button type="button" id="af-more-open" aria-haspopup="dialog"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>Mais</button>
+</nav>
+<dialog class="af-ui-dialog" id="af-more" aria-labelledby="af-more-title">
+ <div class="af-dialog-head"><h2 id="af-more-title">Mais opções</h2><button type="button" data-af-close aria-label="Fechar menu">×</button></div>
+ <div class="af-dialog-actions">
+  <button type="button" data-nav="entradas">Entradas recebidas <span class="af-suffix">›</span></button>
+  <button type="button" data-nav="avisos">Avisos e dicas <span class="af-suffix">›</span></button>
+  <button type="button" data-nav="analise">Análise financeira <span class="af-suffix">›</span></button>
+  <button type="button" data-nav="relatorios">Relatórios financeiros <span class="af-suffix">›</span></button>
+  <button type="button" data-nav="alertas">Alertas inteligentes <span class="af-suffix">›</span></button>
+ </div>
+</dialog>

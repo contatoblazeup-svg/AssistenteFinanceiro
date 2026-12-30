@@ -375,9 +375,33 @@ body{{background:#111827;color:#f5f7fa;font:16px system-ui;min-height:100vh;disp
 
 def panel_html(payload,nonce):
     template=(ROOT/'web/modelo.html').read_text(encoding='utf-8')
-    controls='''<section style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0"><button id="cloud-sync" class="btn">Atualizar agora</button><a href="/api/export" class="btn" download>Exportar dados</a><button id="cloud-import" class="btn">Importar backup</button><input id="cloud-file" type="file" accept=".json,application/json" hidden><button id="cloud-privacy" class="btn" type="button">Ocultar valores</button><button id="cloud-logout" class="btn">Sair</button><span id="cloud-status" role="status"></span></section>'''
+    controls=(ROOT/'web/cloud_ui.html').read_text(encoding='utf-8')
     script='''<script>
 const cloudStatus=document.getElementById('cloud-status');
+const setCloudStatus=(message,state='neutral')=>{cloudStatus.textContent=message;cloudStatus.dataset.state=state};
+const settingsDialog=document.getElementById('af-settings'),moreDialog=document.getElementById('af-more');
+document.getElementById('af-settings-open').addEventListener('click',()=>{document.getElementById('af-settings-status').textContent='';settingsDialog.showModal()});
+document.getElementById('af-more-open').addEventListener('click',()=>moreDialog.showModal());
+for(const dialog of [settingsDialog,moreDialog]){
+ dialog.querySelector('[data-af-close]').addEventListener('click',()=>dialog.close());
+ dialog.addEventListener('click',e=>{if(e.target===dialog){const r=dialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dialog.close()}});
+}
+moreDialog.querySelectorAll('[data-nav]').forEach(b=>b.addEventListener('click',()=>moreDialog.close()));
+document.getElementById('af-notification-settings').addEventListener('click',()=>{settingsDialog.close();setPage('alertas');const panel=document.getElementById('af-push-panel');if(panel){panel.open=true;panel.scrollIntoView({block:'start'})}});
+const themeButton=document.getElementById('af-theme-toggle');
+const themeLabel=()=>{themeButton.textContent=document.documentElement.dataset.tema==='light'?'Usar tema escuro':'Usar tema claro'};
+themeButton.addEventListener('click',()=>setTheme(document.documentElement.dataset.tema==='light'?'dark':'light'));
+new MutationObserver(themeLabel).observe(document.documentElement,{attributes:true,attributeFilter:['data-tema']});themeLabel();
+function updateMobileNav(){
+ const page=document.body.dataset.pg;
+ const primary=[...document.querySelectorAll('.af-mobile-nav [data-nav]')];
+ for(const b of [...primary,...moreDialog.querySelectorAll('[data-nav]')]){
+  const active=b.dataset.nav===page;b.classList.toggle('on',active);if(active)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');
+ }
+ document.getElementById('af-more-open').classList.toggle('on',!primary.some(b=>b.dataset.nav===page));
+}
+new MutationObserver(updateMobileNav).observe(document.body,{attributes:true,attributeFilter:['data-pg']});updateMobileNav();
+matchMedia('(max-width:760px)').addEventListener('change',e=>{if(!e.matches&&moreDialog.open)moreDialog.close()});
 const privacy=document.getElementById('cloud-privacy');
 const privacyLabel=()=>{privacy.textContent=document.body.classList.contains('ocultar')?'Mostrar valores':'Ocultar valores'};
 privacy.addEventListener('click',()=>{document.body.classList.toggle('ocultar');try{localStorage.setItem('ctrl-ocultar',document.body.classList.contains('ocultar')?'1':'0')}catch{}privacyLabel()});
@@ -388,7 +412,7 @@ async function refreshBank(manual=false){
  if(bankBusy||(!manual&&(bankStopped||document.hidden||Date.now()-bankLastCheck<15*60*1000)))return;
  if(!manual&&(flushing||document.activeElement?.matches('input,textarea,select')))return;
  bankBusy=true;bankLastCheck=Date.now();const btn=document.getElementById('cloud-sync');btn.disabled=true;
- cloudStatus.textContent=manual?'Consultando bancos…':'Verificando atualizações…';
+ setCloudStatus(manual?'Consultando bancos…':'Verificando atualizações…');
  try{
   const r=await fetch(manual?'/api/sync':'/api/auto-sync',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
   if(r.status===401){bankStopped=true;throw Error('Sessão expirada — entre novamente para atualizar.')}
@@ -396,20 +420,20 @@ async function refreshBank(manual=false){
   const data=await fetch('/api/data',{cache:'no-store'});if(!data.ok)throw Error('Dados não atualizados.');
   const next=await data.json();
   if(manual||next.autoSyncAt!==PLUGGY.autoSyncAt||next.atualizado!==PLUGGY.atualizado){
-   if(document.activeElement?.matches('input,textarea,select')||flushing){cloudStatus.textContent='Dados atualizados; serão exibidos na próxima consulta.';bankLastCheck=0;}
+   if(document.activeElement?.matches('input,textarea,select')||flushing){setCloudStatus('Dados atualizados; próxima consulta.','ok');bankLastCheck=0;}
    else{Object.assign(PLUGGY,next);for(const key of Object.keys(BANCOS))delete BANCOS[key];for(const c of PLUGGY.contas||[])BANCOS[c.banco]=c.nome;for(const t of PLUGGY.txs||[])if(!BANCOS[t.banco])BANCOS[t.banco]=t.banco;initData();render();window.dispatchEvent(new Event('af-data'));}
   }
-  if(bankLastCheck)cloudStatus.textContent='Atualização automática ativa · conforme disponibilidade dos bancos.';
- }catch(err){cloudStatus.textContent=err.message;}finally{bankBusy=false;btn.disabled=false;}
+  if(bankLastCheck)setCloudStatus('Sincronização automática ativa','ok');
+ }catch(err){setCloudStatus(err.message,'error');}finally{bankBusy=false;btn.disabled=false;}
 }
 document.getElementById('cloud-sync').addEventListener('click',()=>refreshBank(true));
 setTimeout(()=>refreshBank(),4000);
 setInterval(()=>refreshBank(),15*60*1000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshBank()});
 window.addEventListener('online',()=>refreshBank());
-document.getElementById('cloud-logout').addEventListener('click',async()=>{try{if(window.afPushLogout)await window.afPushLogout();await cloudPost('/api/logout',{});location.replace('/')}catch(err){cloudStatus.textContent=err.message}});
+document.getElementById('cloud-logout').addEventListener('click',async()=>{try{if(window.afPushLogout)await window.afPushLogout();await cloudPost('/api/logout',{});location.replace('/')}catch(err){document.getElementById('af-settings-status').textContent=err.message}});
 document.getElementById('cloud-import').addEventListener('click',()=>document.getElementById('cloud-file').click());
-document.getElementById('cloud-file').addEventListener('change',async e=>{const f=e.target.files[0];if(!f)return;if(!confirm('Substituir os dados atuais pelo backup selecionado? Uma cópia anterior será mantida no servidor.')){e.target.value='';return}try{if(f.size>3500000)throw Error('Arquivo acima do limite.');await cloudPost('/api/import',JSON.parse(await f.text()));location.reload()}catch(err){cloudStatus.textContent=err.message;e.target.value=''}});
+document.getElementById('cloud-file').addEventListener('change',async e=>{const f=e.target.files[0];if(!f)return;if(!confirm('Substituir os dados atuais pelo backup selecionado? Uma cópia anterior será mantida no servidor.')){e.target.value='';return}try{if(f.size>3500000)throw Error('Arquivo acima do limite.');await cloudPost('/api/import',JSON.parse(await f.text()));location.reload()}catch(err){document.getElementById('af-settings-status').textContent=err.message;e.target.value=''}});
 window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
 </script>'''
     def menu(page,title,shape):
@@ -425,7 +449,7 @@ window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
     sections=''.join((ROOT/'web'/name).read_text(encoding='utf-8') for name in ('wealth.html','entries.html','insights.html','crypto.html','alerts.html'))
     scripts=''.join('<script>'+ (ROOT/'web'/name).read_text(encoding='utf-8')+'</script>' for name in ('wealth.js','cashflow.js','insights.js','crypto.js','alerts.js','push.js'))
     cash=(ROOT/'web/cashflow.html').read_text(encoding='utf-8')
-    template=template.replace('<body>','<body data-pg="geral">',1)
+    template=template.replace('<body>','<body class="af-cloud" data-pg="geral">',1)
     template=template.replace('</nav>',nav+'</nav>',1).replace('</main>',sections+'</main>',1)
     template=re.sub(r'<a data-nav=', '<a role="button" tabindex="0" data-nav=',template)
     template=template.replace('<main>','<main>'+controls+cash,1).replace('</body>',script+scripts+'</body>',1)
